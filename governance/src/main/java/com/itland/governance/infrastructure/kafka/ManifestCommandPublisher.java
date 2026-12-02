@@ -68,6 +68,11 @@ public class ManifestCommandPublisher {
     return enqueue(cmd, request.id());
   }
 
+  /** Withdraws the commands of a request that were stored but not published yet; returns how many. */
+  public int cancelUnpublished(String requestId) {
+    return outbox.cancelPending(requestId);
+  }
+
   private ManifestCommand.Builder base(ManifestRequest r, ManifestCommandType type, String planId, String planDigest, String decisionId) {
     return ManifestCommand.newBuilder()
         .setCommandId(UUID.randomUUID().toString())
@@ -83,7 +88,7 @@ public class ManifestCommandPublisher {
     headers.put("commandType", cmd.getCommandType().name());
     if (cmd.getPlanId() != null) headers.put("planId", cmd.getPlanId());
     String id = "out-" + UUID.randomUUID();
-    outbox.enqueue(id, kafka.requestsTopic(), cmd.getTeamId(), ManifestCommand.class.getName(), AvroJson.encode(cmd), headers, requestId, clock.instant());
+    outbox.enqueue(id, cmd.getCommandId(), kafka.requestsTopic(), cmd.getTeamId(), ManifestCommand.class.getName(), AvroJson.encode(cmd), headers, requestId, clock.instant());
     return id;
   }
 }

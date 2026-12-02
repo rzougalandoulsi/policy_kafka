@@ -81,6 +81,8 @@ public record GovernanceProperties(
       @DefaultValue("PT72H") Duration defaultApprovalTtl,
       @DefaultValue("3") int maxEvaluationAttempts,
       @DefaultValue("30s") Duration evaluationRetryBackoff,
+      /** Plan attempts per request: a plan the Orchestrator reports stale is replaced by a new one until this many were tried. */
+      @DefaultValue("3") int maxPlanAttempts,
       /**
        * Which implementation owns new approvals (ADR 0011). {@code flowable}: the embedded engine (human tasks,
        * deadlines, quorum, cancellation, history). {@code shadow}: the legacy code stays authoritative and every approval
@@ -99,8 +101,7 @@ public record GovernanceProperties(
       @DefaultValue("2s") Duration retryBackoff) {}
 
   public record Inbox(
-      @DefaultValue("200") int pollRecords,
-      @DefaultValue("5s") Duration retryPollInterval) {}
+      @DefaultValue("200") int pollRecords) {}
 
   public record Usage(
       /**

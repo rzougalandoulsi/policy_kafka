@@ -35,7 +35,7 @@ public class ManifestRequestRepository {
 
   public void insert(ManifestRequest r) {
     jdbc.sql("""
-        INSERT INTO manifest_request (id, principal_id, idempotency_key, team_id, repository_id, environment, manifest,
+        INSERT INTO governance_request (id, principal_id, idempotency_key, team_id, repository_id, environment, manifest,
           manifest_digest, status, version, created_at, updated_at, mode, source_commit, request_digest, idempotency_scope)
         VALUES (:id, :principal, :key, :team, :repo, :env, cast(:manifest as jsonb), :digest, :status, 0, :created, :created,
           :mode, :sourceCommit, :requestDigest, :scope)
@@ -57,29 +57,29 @@ public class ManifestRequestRepository {
   }
 
   public void linkSubmission(String requestId, String artifactId) {
-    jdbc.sql("UPDATE manifest_request SET submitted_artifact_id = :a WHERE id = :id").param("a", artifactId).param("id", requestId).update();
+    jdbc.sql("UPDATE governance_request SET submitted_artifact_id = :a WHERE id = :id").param("a", artifactId).param("id", requestId).update();
   }
 
   /** Moves the convenience pointer to a new plan attempt; historical attempts stay. */
   public void pointToPlan(String requestId, String requestPlanId) {
-    jdbc.sql("UPDATE manifest_request SET current_plan_id = :p WHERE id = :id").param("p", requestPlanId).param("id", requestId).update();
+    jdbc.sql("UPDATE governance_request SET current_plan_id = :p WHERE id = :id").param("p", requestPlanId).param("id", requestId).update();
   }
 
   public void reasonCode(String requestId, String reasonCode) {
-    jdbc.sql("UPDATE manifest_request SET status_reason_code = :c WHERE id = :id").param("c", reasonCode).param("id", requestId).update();
+    jdbc.sql("UPDATE governance_request SET status_reason_code = :c WHERE id = :id").param("c", reasonCode).param("id", requestId).update();
   }
 
   public Optional<ManifestRequest> findById(String id) {
-    return jdbc.sql("SELECT * FROM manifest_request WHERE id = :id").param("id", id).query(mapper).optional();
+    return jdbc.sql("SELECT * FROM governance_request WHERE id = :id").param("id", id).query(mapper).optional();
   }
 
   public Optional<ManifestRequest> findByIdempotency(String principalId, String key) {
-    return jdbc.sql("SELECT * FROM manifest_request WHERE principal_id = :p AND idempotency_key = :k")
+    return jdbc.sql("SELECT * FROM governance_request WHERE principal_id = :p AND idempotency_key = :k")
         .param("p", principalId).param("k", key).query(mapper).optional();
   }
 
   public List<ManifestRequest> findByStatus(RequestStatus status, int limit) {
-    return jdbc.sql("SELECT * FROM manifest_request WHERE status = :s ORDER BY updated_at LIMIT :l")
+    return jdbc.sql("SELECT * FROM governance_request WHERE status = :s ORDER BY updated_at LIMIT :l")
         .param("s", status.name()).param("l", limit).query(mapper).list();
   }
 
@@ -90,7 +90,7 @@ public class ManifestRequestRepository {
   public boolean transition(String id, long expectedVersion, RequestStatus from, RequestStatus to, String reason,
                             String eventId, String planId, String planDigest, Long stateVersion, Instant now) {
     int updated = jdbc.sql("""
-        UPDATE manifest_request SET status = :to, version = version + 1, updated_at = :now,
+        UPDATE governance_request SET status = :to, version = version + 1, updated_at = :now,
           plan_id = COALESCE(cast(:planId as text), plan_id), plan_digest = COALESCE(cast(:planDigest as text), plan_digest),
           state_version = COALESCE(cast(:stateVersion as bigint), state_version),
           failure_reason = :reason,

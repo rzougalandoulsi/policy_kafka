@@ -24,8 +24,10 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Publishes outbox rows to Kafka. Runs on the scheduler thread pool (never on the event loop). Rows are claimed with
- * SKIP LOCKED, sent with the idempotent producer, and marked SENT in the same transaction; failures back off with a
- * bounded number of attempts and then surface as FAILED (metric + log).
+ * SKIP LOCKED in per-team order, sent with the idempotent producer, and marked PUBLISHED in the same transaction;
+ * failures back off with a bounded number of attempts and then surface as BLOCKED (metric + log). A crash between the
+ * broker acknowledgement and the commit publishes the command again with the same command id, which the Orchestrator
+ * deduplicates.
  */
 @Component
 public class OutboxRelay {
@@ -54,7 +56,7 @@ public class OutboxRelay {
     int sent;
     do {
       sent = relayBatch();
-    } while (sent == config.batchSize());
+    } while (sent > 0); // a team's next command becomes claimable once the previous one is out
   }
 
   /** @return number of messages claimed in this batch */
@@ -78,13 +80,13 @@ public class OutboxRelay {
         try (Mdc ignored = Mdc.of(m.requestId(), String.valueOf(m.headers().get("planId")))) {
           try {
             futures.get(i).get(30, TimeUnit.SECONDS);
-            outbox.markSent(m.id(), clock.instant());
+            outbox.markPublished(m.id(), clock.instant());
             metrics.recordOutboxSent(m.topic());
           } catch (Exception e) {
             Throwable cause = e.getCause() == null ? e : e.getCause();
             if (m.attempts() + 1 >= config.maxAttempts()) {
               log.error("Outbox message {} to {} failed permanently after {} attempts", m.id(), m.topic(), m.attempts() + 1, cause);
-              outbox.markFailed(m.id(), cause.toString());
+              outbox.markBlocked(m.id(), cause.toString());
             } else {
               Duration backoff = config.retryBackoff().multipliedBy(1L << Math.min(m.attempts(), 6));
               log.warn("Outbox message {} to {} failed (attempt {}), retrying in {}: {}", m.id(), m.topic(), m.attempts() + 1, backoff, cause.toString());

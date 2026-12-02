@@ -50,8 +50,8 @@ public class MetricsRefreshJob {
     blocking.transactionalVoid(() -> {
       metrics.approvalsPending(approvals.countPending());
       metrics.outboxPending(outbox.countByStatus("PENDING"));
-      metrics.outboxFailed(outbox.countByStatus("FAILED"));
-      metrics.inboxRetry(inbox.countByStatus("RETRY"));
+      metrics.outboxFailed(outbox.countByStatus("BLOCKED"));
+      metrics.inboxRetry(inbox.countByStatus("RECEIVED"));
       metrics.deadLetters(deadLetters.countOpen());
       metrics.reservationsOpen(reservations.countOpen(clock.instant()));
       metrics.legacyApprovalsPending(approvals.countPending(ApprovalEngine.LEGACY));

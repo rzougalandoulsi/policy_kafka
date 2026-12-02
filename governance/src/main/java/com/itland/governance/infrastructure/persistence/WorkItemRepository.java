@@ -43,15 +43,22 @@ public class WorkItemRepository {
         .param("subject", json.write(subject)).param("now", Jdbc.ts(now)).update();
   }
 
-  /** Claims due work, oldest first, and work whose claim expired. Rows claimed by another worker are skipped. */
+  /**
+   * Claims due work, oldest first, and work whose claim expired. Rows claimed by another worker are skipped, and so is
+   * an item that has an earlier unfinished item of the same request.
+   */
   public List<WorkItem> claim(String owner, int limit, Duration claimFor, Instant now) {
     return jdbc.sql("""
         UPDATE governance_work_item w SET status = 'RUNNING', claim_owner = :owner, claim_expires_at = :until,
           attempt_count = attempt_count + 1, updated_at = :now
         WHERE w.id IN (
-          SELECT id FROM governance_work_item
-          WHERE (status IN ('READY', 'RETRY') AND available_at <= :now) OR (status = 'RUNNING' AND claim_expires_at <= :now)
-          ORDER BY available_at, created_at
+          SELECT c.id FROM governance_work_item c
+          WHERE ((c.status IN ('READY', 'RETRY') AND c.available_at <= :now) OR (c.status = 'RUNNING' AND c.claim_expires_at <= :now))
+            -- Work of one request runs in the order it was scheduled: an earlier item still open holds the later ones back.
+            AND NOT EXISTS (SELECT 1 FROM governance_work_item e
+                            WHERE e.request_id = c.request_id AND e.status IN ('READY', 'RETRY', 'RUNNING')
+                              AND (e.created_at, e.id) < (c.created_at, c.id))
+          ORDER BY c.available_at, c.created_at
           LIMIT :limit
           FOR UPDATE SKIP LOCKED)
         RETURNING w.*

@@ -42,7 +42,7 @@ Authorization responses must reach the owner of the pending plan. Required desig
 
 ## Delivery semantics
 
-- Governance publishes through a **transactional outbox** (same DB transaction as the state change) with an idempotent producer; consumes with manual commits and an **inbox** keyed by `eventId` (duplicates ignored, out-of-order events recorded as `IGNORED`, transient failures retried with backoff, exhausted ones dead-lettered).
+- Governance publishes through a **transactional outbox** (same DB transaction as the state change) with an idempotent producer; consumes with manual commits and an **inbox** keyed by `eventId` (duplicates ignored, out-of-order events recorded as `IGNORED`). The consumer only stores the event and a work item in one transaction, then commits the offset; processing, retries with backoff and quarantine after exhaustion happen from that work item. An `eventId` received again with another content is a contract violation: the first copy stays authoritative and the second is dead-lettered as `MESSAGE_ID_REUSED`. Each command keeps its `commandId` across publication retries (`kafka_outbox.message_id`), and the commands of one team are published in the order they were stored; a command can still be delivered twice after a crash, so the Orchestrator must deduplicate on `commandId`.
 - The Orchestrator must treat a duplicate `AUTHORIZE_PLAN` as a no-op (plan already released); the stand-in does.
 - Existing topics (`teams.changes`, `request.status`, `teams.repo.manifest`) keep their contracts; only additive, defaulted fields were added (`EndOfBatch.requestId/planId/teamId/repoId/environment`, `RepoConfirmed.stateVersion/environment`, `RepoDesired.environment/topics/identityPools/rbacs`).
 

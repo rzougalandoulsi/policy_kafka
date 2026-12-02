@@ -26,23 +26,37 @@ public class OutboxRepository {
   private final RowMapper<OutboxMessage> mapper = (rs, i) -> new OutboxMessage(rs.getString("id"), rs.getString("topic"), rs.getString("message_key"),
       rs.getString("record_type"), rs.getString("payload"), json.readMap(rs.getString("headers")), rs.getString("request_id"), rs.getInt("attempts"));
 
-  public void enqueue(String id, String topic, String key, String recordType, String payloadJson, Map<String, String> headers, String requestId, Instant now) {
+  /**
+   * Stores a command for publication. {@code messageId} is the identity the receiver deduplicates on and stays the same
+   * across publication retries; the sequence gives the intended publication order within {@code key} (the team).
+   */
+  public void enqueue(String id, String messageId, String topic, String key, String recordType, String payloadJson, Map<String, String> headers, String requestId, Instant now) {
     jdbc.sql("""
-        INSERT INTO kafka_outbox (id, topic, message_key, record_type, payload, headers, request_id, status, attempts, next_attempt_at, created_at)
-        VALUES (:id, :topic, :key, :type, cast(:payload as jsonb), cast(:headers as jsonb), :request, 'PENDING', 0, :now, :now)
+        INSERT INTO kafka_outbox (id, message_id, topic, message_key, aggregate_key, record_type, payload, payload_digest, headers, request_id, status, attempts, next_attempt_at, created_at)
+        VALUES (:id, :message, :topic, :key, :key, :type, cast(:payload as jsonb), :digest, cast(:headers as jsonb), :request, 'PENDING', 0, :now, :now)
         """)
-        .param("id", id).param("topic", topic).param("key", key).param("type", recordType).param("payload", payloadJson)
+        .param("id", id).param("message", messageId).param("topic", topic).param("key", key).param("type", recordType).param("payload", payloadJson)
+        .param("digest", com.itland.platform.contracts.Digests.sha256(payloadJson))
         .param("headers", json.write(headers)).param("request", requestId).param("now", Jdbc.ts(now)).update();
   }
 
-  /** Claims due messages with SKIP LOCKED so several relays can run safely. Must run inside a transaction. */
+  /**
+   * Claims due messages with SKIP LOCKED so several relays can run safely. Must run inside a transaction. A message is
+   * only claimable when no earlier message of the same team is still pending (being retried, or held by another relay),
+   * and when no earlier command of the same request is blocked: a team's commands leave in the order they were stored.
+   */
   public List<OutboxMessage> claimDue(Instant now, int limit) {
-    return jdbc.sql("SELECT * FROM kafka_outbox WHERE status = 'PENDING' AND next_attempt_at <= :now ORDER BY created_at LIMIT :l FOR UPDATE SKIP LOCKED")
+    return jdbc.sql("""
+        SELECT * FROM kafka_outbox o WHERE o.status = 'PENDING' AND o.next_attempt_at <= :now
+          AND NOT EXISTS (SELECT 1 FROM kafka_outbox e WHERE e.aggregate_key = o.aggregate_key AND e.aggregate_sequence < o.aggregate_sequence
+                          AND (e.status = 'PENDING' OR (e.status = 'BLOCKED' AND e.request_id = o.request_id)))
+        ORDER BY o.aggregate_sequence LIMIT :l FOR UPDATE SKIP LOCKED
+        """)
         .param("now", Jdbc.ts(now)).param("l", limit).query(mapper).list();
   }
 
-  public void markSent(String id, Instant now) {
-    jdbc.sql("UPDATE kafka_outbox SET status = 'SENT', sent_at = :now, last_error = NULL WHERE id = :id").param("now", Jdbc.ts(now)).param("id", id).update();
+  public void markPublished(String id, Instant now) {
+    jdbc.sql("UPDATE kafka_outbox SET status = 'PUBLISHED', published_at = :now, last_error = NULL WHERE id = :id").param("now", Jdbc.ts(now)).param("id", id).update();
   }
 
   public void markRetry(String id, Instant nextAttempt, String error) {
@@ -50,8 +64,14 @@ public class OutboxRepository {
         .param("next", Jdbc.ts(nextAttempt)).param("err", shorten(error)).param("id", id).update();
   }
 
-  public void markFailed(String id, String error) {
-    jdbc.sql("UPDATE kafka_outbox SET status = 'FAILED', attempts = attempts + 1, last_error = :err WHERE id = :id").param("err", shorten(error)).param("id", id).update();
+  /** Publication attempts are used up: the command waits for an operator, and later commands of its request wait behind it. */
+  public void markBlocked(String id, String error) {
+    jdbc.sql("UPDATE kafka_outbox SET status = 'BLOCKED', attempts = attempts + 1, last_error = :err WHERE id = :id").param("err", shorten(error)).param("id", id).update();
+  }
+
+  /** Commands of a request that never left and are no longer wanted (the request was cancelled before publication). */
+  public int cancelPending(String requestId) {
+    return jdbc.sql("UPDATE kafka_outbox SET status = 'CANCELLED' WHERE request_id = :r AND status IN ('PENDING', 'BLOCKED')").param("r", requestId).update();
   }
 
   public long countByStatus(String status) {
@@ -59,10 +79,14 @@ public class OutboxRepository {
   }
 
   public List<OutboxMessage> findByRequest(String requestId) {
-    return jdbc.sql("SELECT * FROM kafka_outbox WHERE request_id = :r ORDER BY created_at").param("r", requestId).query(mapper).list();
+    return jdbc.sql("SELECT * FROM kafka_outbox WHERE request_id = :r ORDER BY aggregate_sequence").param("r", requestId).query(mapper).list();
   }
 
   static String shorten(String s) {
-    return s == null ? null : s.length() > 2000 ? s.substring(0, 2000) : s;
+    return shorten(s, 2000);
+  }
+
+  static String shorten(String s, int max) {
+    return s == null ? null : s.length() > max ? s.substring(0, max) : s;
   }
 }

@@ -58,7 +58,7 @@ import static org.awaitility.Awaitility.await;
     "governance.opa.max-retries=1",
     "governance.opa.revision-check-interval=2s",
     "governance.outbox.poll-interval=200ms",
-    "governance.inbox.retry-poll-interval=2s",
+    "governance.work.retry-backoff=1s",
     "governance.workflow.evaluation-retry-backoff=2s",
     "governance.workflow.approval-expiry-interval=5s",
     "governance.metrics.refresh-interval=5s",
@@ -769,7 +769,7 @@ class GovernanceEndToEndIT {
     // REJECT_PLAN APPROVAL_EXPIRED left through the outbox and reached the Orchestrator stand-in, which dropped the plan.
     await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(
         jdbc.sql("SELECT status FROM kafka_outbox WHERE request_id = :r AND headers->>'commandType' = 'REJECT_PLAN'").param("r", requestId).query(String.class).list())
-        .containsExactly("SENT"));
+        .containsExactly("PUBLISHED"));
     assertThat(jdbc.sql("SELECT payload->'payload'->>'com.itland.platform.avro.RejectPlanPayload' FROM kafka_outbox WHERE request_id = :r AND headers->>'commandType' = 'REJECT_PLAN'")
         .param("r", requestId).query(String.class).single()).contains("APPROVAL_EXPIRED");
     assertThat((List<?>) teamUsage().get("reservations")).noneMatch(r -> requestId.equals(((Map<String, Object>) r).get("requestId")));
@@ -888,7 +888,9 @@ class GovernanceEndToEndIT {
     // Evidence of the request: what was submitted, what was planned, what the backend confirmed.
     assertThat(jdbc.sql("SELECT artifact_type FROM request_artifact WHERE request_id = :r ORDER BY created_at, id").param("r", requestId).query(String.class).list())
         .containsExactly("SUBMISSION", "PLAN", "EXECUTION_RESULT");
-    assertThat(jdbc.sql("SELECT status FROM governance_work_item WHERE request_id = :r").param("r", requestId).query(String.class).list()).containsExactly("DONE");
+    // Admission, plan evaluation and the execution result each ran as one durable work item.
+    assertThat(jdbc.sql("SELECT work_type || ':' || status FROM governance_work_item WHERE request_id = :r ORDER BY created_at, id").param("r", requestId)
+        .query(String.class).list()).containsExactly("EVALUATE_MANIFEST:DONE", "PROCESS_PLAN:DONE", "APPLY_RESULT:DONE");
     assertThat(decisions(requestId)).extracting(d -> d.get("stage") + ":" + d.get("type")).containsExactly("REQUEST:ALLOW", "ACTION_PLAN:ALLOW");
   }
 
@@ -975,4 +977,99 @@ class GovernanceEndToEndIT {
         .isEqualTo("DONE:2"));
     assertThat(requestV2(requestId)).as("already admitted: running the work again changes nothing").containsEntry("status", "COMPLETED");
   }
+  // ---------------------------------------------------------------- replanning
+
+  String pendingApprovalOf(String requestId) {
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> approvals = client.get().uri("/api/v1/approvals?status=PENDING").header("Authorization", "Bearer " + APPROVER).exchange()
+        .expectStatus().isOk().expectBody(List.class).returnResult().getResponseBody();
+    return (String) approvals.stream().filter(a -> requestId.equals(a.get("requestId"))).findFirst().orElseThrow().get("id");
+  }
+
+  @Test
+  @Order(30)
+  void planRefusedAsStaleByTheOrchestratorIsReplacedByANewAttempt() {
+    Map<String, Object> small = topic("team-a.stale.c", 3);
+    // The large request waits for its approval with a plan computed on the empty repository.
+    String requestId = (String) submitAccepted(DEV, manifest("repo-stale", "production",
+        List.of(small, topic("team-a.stale.a", 64), topic("team-a.stale.b", 64)), List.of())).get("requestId");
+    String firstPlan = (String) awaitStatus(requestId, "PENDING_APPROVAL_STAGE2").get("planId");
+    String firstApproval = pendingApprovalOf(requestId);
+
+    // Meanwhile another request changes the same repository, so the Orchestrator's confirmed state moves on.
+    String other = (String) submitAccepted(DEV, manifest("repo-stale", "production", List.of(small), List.of())).get("requestId");
+    awaitStatus(other, "COMPLETED");
+    // Governance's own view lags behind (it would otherwise refuse the release itself): only the Orchestrator notices.
+    jdbc.sql("UPDATE repository_state SET state_version = 0 WHERE team_id = 'team-a' AND repository_id = 'repo-stale' AND environment = 'production'").update();
+
+    client.post().uri("/api/v1/approvals/" + firstApproval + "/decisions").header("Authorization", "Bearer " + APPROVER).contentType(MediaType.APPLICATION_JSON)
+        .bodyValue(Map.of("verdict", "APPROVE", "comment", "first plan")).exchange().expectStatus().isOk();
+
+    // The stale answer does not end the request: a second plan is requested, evaluated and needs its own approval.
+    await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+      assertThat(jdbc.sql("SELECT status FROM request_plan WHERE request_id = :r ORDER BY attempt_number").param("r", requestId).query(String.class).list())
+          .containsExactly("STALE", "PROPOSED");
+      assertThat(request(DEV, requestId)).containsEntry("status", "PENDING_APPROVAL_STAGE2");
+    });
+    assertThat(request(DEV, requestId).get("planId")).isNotEqualTo(firstPlan);
+    assertThat(commandsSent(requestId, "SUBMIT_MANIFEST")).isEqualTo(2);
+    assertThat(jdbc.sql("SELECT count(*) FROM audit_event WHERE request_id = :r AND action = 'REQUEST_REPLANNED'").param("r", requestId).query(Long.class).single()).isEqualTo(1L);
+
+    String secondApproval = pendingApprovalOf(requestId);
+    assertThat(secondApproval).isNotEqualTo(firstApproval);
+    client.post().uri("/api/v1/approvals/" + secondApproval + "/decisions").header("Authorization", "Bearer " + APPROVER).contentType(MediaType.APPLICATION_JSON)
+        .bodyValue(Map.of("verdict", "APPROVE", "comment", "second plan")).exchange().expectStatus().isOk();
+    awaitStatus(requestId, "COMPLETED");
+    client.get().uri("/api/v2/requests/" + requestId + "/plans").header("Authorization", "Bearer " + DEV).exchange().expectStatus().isOk()
+        .expectBody().jsonPath("$.length()").isEqualTo(2).jsonPath("$[0].status").isEqualTo("STALE").jsonPath("$[1].status").isEqualTo("SUCCEEDED");
+  }
+
+  // ---------------------------------------------------------------- reliability records
+
+  @Test
+  @Order(31)
+  void commandsKeepAStableIdentityAndAnEventIdReusedWithAnotherContentIsQuarantined() throws Exception {
+    String requestId = (String) submitAccepted(DEV, manifest("repo-reliability", "development", List.of(topic("team-a.rel.a", 3)), List.of())).get("requestId");
+    awaitStatus(requestId, "COMPLETED");
+
+    // Outbox: the message id is the command id the Orchestrator deduplicates on; the team's commands are ordered.
+    List<Map<String, Object>> commands = jdbc.sql("""
+        SELECT message_id, payload ->> 'commandId' AS command_id, aggregate_key, aggregate_sequence, payload_digest, status
+        FROM kafka_outbox WHERE request_id = :r ORDER BY aggregate_sequence""").param("r", requestId).query().listOfRows();
+    assertThat(commands).hasSize(2).allSatisfy(c -> {
+      assertThat(c.get("message_id")).isEqualTo(c.get("command_id"));
+      assertThat(c).containsEntry("aggregate_key", "team-a").containsEntry("status", "PUBLISHED");
+      assertThat((String) c.get("payload_digest")).isNotBlank();
+    });
+
+    // Audit: structured actor, team scope and the message that caused the change.
+    Map<String, Object> audit = jdbc.sql("SELECT actor_ref ->> 'type' AS actor_type, team_id, correlation_id, causation_id FROM audit_event WHERE request_id = :r AND action = 'REQUEST_COMPLETED'")
+        .param("r", requestId).query().singleRow();
+    assertThat(audit).containsEntry("actor_type", "SYSTEM").containsEntry("team_id", "team-a").containsEntry("correlation_id", requestId);
+    assertThat((String) audit.get("causation_id")).isNotBlank();
+
+    // Inbox: the completion event again under the same id but saying something else is a contract violation.
+    Map<String, Object> stored = jdbc.sql("SELECT event_id, payload_digest, producer_id FROM kafka_inbox WHERE request_id = :r AND event_type = 'MANIFEST_COMPLETED'")
+        .param("r", requestId).query().singleRow();
+    assertThat(stored).containsEntry("producer_id", "orchestrator");
+    String eventId = (String) stored.get("event_id");
+    Map<String, Object> props = Map.of(
+        ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, PlatformContainers.KAFKA.getBootstrapServers(),
+        ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName(),
+        ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, KafkaAvroSerializer.class.getName(),
+        AbstractKafkaSchemaSerDeConfig.SCHEMA_REGISTRY_URL_CONFIG, PlatformContainers.schemaRegistryUrl(),
+        AbstractKafkaSchemaSerDeConfig.VALUE_SUBJECT_NAME_STRATEGY, RecordNameStrategy.class.getName());
+    try (KafkaProducer<String, Object> p = new KafkaProducer<>(props)) {
+      ManifestEvent forged = ManifestEvent.newBuilder().setEventId(eventId).setEventType(ManifestEventType.MANIFEST_FAILED)
+          .setRequestId(requestId).setTeamId("team-a").setRepositoryId("repo-reliability").setEnvironment("development").setOccurredAt(Instant.now())
+          .setPayload(com.itland.platform.avro.ManifestFailedPayload.newBuilder().setReasonCode("FORGED").setMessage("same id, other content").setResults(List.of()).build()).build();
+      p.send(new ProducerRecord<>("response.manifest", "team-a", forged)).get();
+    }
+    await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(
+        jdbc.sql("SELECT count(*) FROM kafka_dead_letter WHERE event_id = :e AND reason = 'MESSAGE_ID_REUSED'").param("e", eventId).query(Long.class).single()).isEqualTo(1L));
+    assertThat(jdbc.sql("SELECT payload_digest FROM kafka_inbox WHERE event_id = :e").param("e", eventId).query(String.class).single()).isEqualTo(stored.get("payload_digest"));
+    assertThat(request(DEV, requestId)).containsEntry("status", "COMPLETED");
+    jdbc.sql("UPDATE kafka_dead_letter SET resolved_at = now() WHERE event_id = :e").param("e", eventId).update();
+  }
+
 }

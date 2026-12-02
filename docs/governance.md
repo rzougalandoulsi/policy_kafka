@@ -5,9 +5,9 @@
 RECEIVED → STAGE1_DENIED | PENDING_APPROVAL_STAGE1 | SUBMITTED | EVALUATION_ERROR
 SUBMITTED → PLAN_PROPOSED → PLAN_AUTHORIZED | PLAN_REJECTED | PENDING_APPROVAL_STAGE2 | EVALUATION_ERROR
 PENDING_APPROVAL_* → PLAN_AUTHORIZED | PLAN_REJECTED | STAGE1_DENIED | SUBMITTED | APPROVAL_EXPIRED | STALE_PLAN
-PLAN_AUTHORIZED → COMPLETED | FAILED | STALE_PLAN | REJECTED_BY_ORCHESTRATOR
+PLAN_AUTHORIZED → COMPLETED | FAILED | STALE_PLAN | REJECTED_BY_ORCHESTRATOR | SUBMITTED (replanning after a stale plan)
 ```
-`RequestLifecycle` is the single source of legal transitions; `manifest_request.version` provides optimistic locking; every transition is appended to `request_status_history`.
+`RequestLifecycle` is the single source of legal transitions; `governance_request.version` provides optimistic locking; every transition is appended to `request_status_history`.
 
 For an animated walkthrough of these transitions, open [`flow-animation.html`](flow-animation.html) from a checkout (a single self-contained page; GitHub shows only its source). It offers a sequence diagram and a component map of the running services, database tables, Kafka topics and, since Phase 8, the policy release supply chain of deployed environments (policy repository workflows, Artifactory, release file, OPA sidecar); both views trace the same scenarios. Keep its scenario data in step with `RequestLifecycle`, `GovernanceTypes.avsc`, `decision.rego` and `catalog.rego`.
 
@@ -40,7 +40,7 @@ Aggregation (`DecisionAggregator`, mirrored in `bundles/core/core.rego`): HARD_D
 ### Team configuration, usage and quotas (ADR 0009, 0010)
 - `team_configuration` is the system of record (`source=governance`); rows marked `external` are read-only until an admin takes ownership back; teams without a row use defaults (one prefix `<teamId><separator>`, no quotas). Changes are versioned, kept in `team_configuration_history`, audited, and apply to the next evaluation.
 - `RepositoryStateConsumer` reads the Orchestrator's confirmed state from `teams.repo.manifest` (read-only; group `governance-usage`) into `repository_usage`. `UsageProjector` turns it into `input.usage` (confirmed usage of all repositories of the team in the environment, reservations of other in-flight plans, the delta of this request) and `input.ownership` (topics and pools another repository already owns).
-- **Freshness guard**: a stage 2 evaluation whose repository snapshot is older than `plan.stateVersion` returns `ERROR` and the inbox retries, so quotas are never computed on stale usage (`governance.usage.require-fresh-snapshot`).
+- **Freshness guard**: a stage 2 evaluation whose repository snapshot is older than `plan.stateVersion` returns `ERROR` and the plan's work item retries, so quotas are never computed on stale usage (`governance.usage.require-fresh-snapshot`).
 - **Admission**: stage 2 holds `SELECT ... FOR UPDATE` on the team's configuration row across the evaluation and inserts a `quota_reservation` with the plan's deltas in the same transaction as `PLAN_AUTHORIZED`; two concurrent approvals of one team admit exactly one plan. Reservations are released on terminal events, approval expiry and by TTL (`authorizationValidity`).
 
 ## Dynamic policy management
@@ -56,5 +56,20 @@ The generated page [`policy-inventory.html`](policy-inventory.html) lists every 
 ## Approvals
 Opened by REQUIRE_APPROVAL at either stage, bound to the manifest digest (stage 1) or the plan digest (stage 2). Configurable approver roles, quorum, separation of duties and TTL (`approval_configuration`, administered through the API). Since ADR 0011 the human lifecycle runs on an **embedded Flowable process engine**: `governance/src/main/resources/processes/` holds the shared verdict sub-process (`governance-approval-decision`: one open task at a time, quorum as a loop and gateway), the stage 1 process (`governance-manifest-approval`) and the stage 2 process (`governance-action-plan-approval`), each with an interrupting deadline timer and an `approvalCancelled` message boundary. `approval_request` stays the public record and the correlation key (the approval id is the process business key; `engine` and `processInstanceId` are exposed additively). A verdict (`POST /api/v1/approvals/{id}/decisions`) is authorised by Governance under the approval's row lock (approver role from the JWT, separation of duties, idempotent per approver) and then completes the verdict task; the release service tasks run synchronously in that same transaction: the request is **revalidated** with OPA (policies + exceptions re-evaluated, plan digest checked, plan freshness checked against the latest confirmed `stateVersion`, team quota lock) before SUBMIT_MANIFEST / AUTHORIZE_PLAN is written to the outbox, and an OPA failure rolls the verdict back (409). A REJECT, the deadline and a cancellation (request ended by the Orchestrator) end with STAGE1_DENIED / PLAN_REJECTED / APPROVAL_EXPIRED / CANCELLED and, for stage 2, REJECT_PLAN. No Kafka thread ever waits for a human. `governance.workflow.engine` (`flowable` by default, `shadow` for a comparison soak, `legacy` for the retained code path) decides which implementation owns *new* approvals; rows keep the implementation they were opened with (`governance_approvals_legacy_pending`).
 
+## Durable work
+`governance_work_item` is the queue for short coordination work (`GovernanceWorkRunner`: claim with expiry, per-request
+order, backoff, `BLOCKED` after `governance.work.max-attempts`). It carries:
+
+- `EVALUATE_MANIFEST`: stage 1 of a `/api/v2` submission, stored in the transaction that accepts the request.
+- `PROCESS_PLAN`: a `PLAN_PROPOSED` event. Three steps: store the plan and move to `PLAN_PROPOSED` (transaction), call
+  OPA (no transaction, no lock), then under the team's row lock compare the usage the decision was computed on with the
+  current one and record the decision and its consequence (transaction). A decision computed on figures that moved is
+  thrown away and the evaluation runs again.
+- `APPLY_RESULT`: every other Orchestrator event (completion, failure, rejection).
+
+The Kafka consumer does nothing but store the event and its work item in one transaction and commit the offset in
+partition order; when the store fails it seeks back to that record. When the work of an event is exhausted the inbox row
+becomes `QUARANTINED`, a dead letter `HANDLER_EXHAUSTED` is recorded and a pending plan is refused at the Orchestrator.
+
 ## Persistence
-PostgreSQL + Flyway (`V1`–`V7`): requests, history, decisions, proposed plans, repository state versions, policy configurations, bundle versions, exceptions, approval configuration/requests/decisions (+ workflow correlation), audit, Kafka inbox/outbox/dead letters, team configuration (+ history), repository usage, quota reservations, shadow findings. The Flowable engine owns the `ACT_*` tables in the same schema and creates/upgrades them itself at startup (ADR 0011); Flyway never touches them. All JDBC work, including every engine call, runs on a dedicated bounded executor (`Blocking`) or on the engine's job threads, never on Reactor event-loop threads.
+PostgreSQL + Flyway (`V1`–`V11`; V8 to V11 add request artifacts, plan attempts, the durable work queue, the inbox/outbox identity and ordering columns, `audit_event` and the `governance_request` table name): requests, history, decisions, proposed plans, repository state versions, policy configurations, bundle versions, exceptions, approval configuration/requests/decisions (+ workflow correlation), audit, Kafka inbox/outbox/dead letters, team configuration (+ history), repository usage, quota reservations, shadow findings. The Flowable engine owns the `ACT_*` tables in the same schema and creates/upgrades them itself at startup (ADR 0011); Flyway never touches them. All JDBC work, including every engine call, runs on a dedicated bounded executor (`Blocking`) or on the engine's job threads, never on Reactor event-loop threads.

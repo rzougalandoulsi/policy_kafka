@@ -137,8 +137,11 @@ Returns `RequestView`. `status` is one of the fifteen target statuses; `statusRe
 | `CANCELLED` | `CANCELLED_BY_REQUESTER` | `CANCELLED` |
 
 `WAITING_FOR_CONTEXT`, `EXECUTING` and `RECOVERY_REQUIRED` are part of the model and are not produced yet: they need
-the context query, the execution-started event and the recovery worker (plan Phases 2b and 6). Until replanning is
-automatic a stale plan ends the request as `FAILED` with `PLAN_STALE`; nothing was dispatched in that case.
+the context query, the execution-started event and the recovery worker (plan Phase 6). When the Orchestrator refuses
+an authorized plan as stale, a new plan is requested automatically: the request shows `WAITING_FOR_PLAN` with
+`PLAN_STALE_REPLANNING`, `/plans` lists the earlier attempt as `STALE`, and the new plan goes through validation and,
+when required, a new approval. After `governance.workflow.max-plan-attempts` attempts (default 3), or when the plan
+went stale while it waited for an approval, the request ends as `FAILED` with `PLAN_STALE`; nothing was dispatched.
 
 ### Other read operations
 

@@ -49,7 +49,7 @@ public class ShadowFindingRepository {
 
   public List<ShadowFinding> query(String policyId, String teamId, String environment, Instant since, int limit) {
     return jdbc.sql("""
-        SELECT f.*, r.team_id, r.repository_id, r.environment, r.principal_id FROM shadow_finding f JOIN manifest_request r ON r.id = f.request_id
+        SELECT f.*, r.team_id, r.repository_id, r.environment, r.principal_id FROM shadow_finding f JOIN governance_request r ON r.id = f.request_id
         WHERE (cast(:policy as text) IS NULL OR f.policy_id = :policy) AND (cast(:team as text) IS NULL OR r.team_id = :team)
           AND (cast(:env as text) IS NULL OR r.environment = :env) AND (cast(:since as timestamptz) IS NULL OR f.recorded_at >= :since)
         ORDER BY f.recorded_at DESC, f.id DESC LIMIT :limit

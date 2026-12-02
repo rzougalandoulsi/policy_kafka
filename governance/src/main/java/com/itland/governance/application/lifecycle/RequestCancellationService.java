@@ -87,6 +87,8 @@ public class RequestCancellationService {
       requests.reasonCode(requestId, "CANCELLED_BY_REQUESTER");
       approvals.cancel(requestId, "Request cancelled");
       reservations.release(requestId, "CANCELLED");
+      // Commands that have not left yet (a submission waiting in the outbox) are withdrawn rather than sent and undone.
+      publisher.cancelUnpublished(requestId);
       if (request.planId() != null) {
         // A plan is pending at the Orchestrator: tell it to drop the plan.
         publisher.enqueueReject(request, request.planId(), request.planDigest(), null, "CANCELLED", List.of());

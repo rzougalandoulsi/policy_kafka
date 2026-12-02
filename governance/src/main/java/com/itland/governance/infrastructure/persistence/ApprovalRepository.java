@@ -81,7 +81,7 @@ public class ApprovalRepository {
 
   public List<ApprovalRequest> list(ApprovalStatus status, String teamId, int limit) {
     return jdbc.sql("""
-        SELECT a.* FROM approval_request a JOIN manifest_request r ON r.id = a.request_id
+        SELECT a.* FROM approval_request a JOIN governance_request r ON r.id = a.request_id
         WHERE (cast(:status as text) IS NULL OR a.status = :status) AND (cast(:team as text) IS NULL OR r.team_id = :team)
         ORDER BY a.created_at DESC LIMIT :limit
         """)

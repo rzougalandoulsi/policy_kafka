@@ -49,6 +49,7 @@ class RequestLifecycleTest {
     assertThat(RequestLifecycle.canTransition(RECEIVED, DRY_RUN_COMPLETED)).isTrue();
     assertThat(RequestLifecycle.canTransition(PLAN_PROPOSED, DRY_RUN_COMPLETED)).isTrue();
     assertThat(RequestLifecycle.canTransition(PLAN_AUTHORIZED, DRY_RUN_COMPLETED)).isFalse();
+    assertThat(RequestLifecycle.canTransition(PLAN_AUTHORIZED, SUBMITTED)).as("replanning after a stale plan").isTrue();
     assertThat(DRY_RUN_COMPLETED.terminal()).isTrue();
   }
 

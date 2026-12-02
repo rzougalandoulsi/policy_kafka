@@ -77,6 +77,8 @@ governance:
     default-approval-ttl: PT72H
     max-evaluation-attempts: 3
     evaluation-retry-backoff: 30s
+    # A plan refused as stale by the Orchestrator is replaced by a new attempt, up to this many attempts per request.
+    max-plan-attempts: ${GOVERNANCE_MAX_PLAN_ATTEMPTS:3}
     # flowable: new approvals run on the embedded BPMN engine (ADR 0011). shadow: legacy stays authoritative and every
     # approval is mirrored into a process whose outcome is compared and recorded. legacy: no process instances.
     # Approvals already open keep the implementation they were opened with (governance_approvals_legacy_pending).
@@ -96,9 +98,8 @@ governance:
     retry-backoff: 2s
   inbox:
     poll-records: 200
-    retry-poll-interval: 5s
   usage:
-    # Stage 2 waits (ERROR + inbox retry) until the confirmed state the plan was computed against has been consumed.
+    # Stage 2 waits (ERROR + work item retry) until the confirmed state the plan was computed against has been consumed.
     require-fresh-snapshot: ${GOVERNANCE_USAGE_REQUIRE_FRESH_SNAPSHOT:true}
     reservation-sweep-interval: 30s
 

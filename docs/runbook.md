@@ -21,8 +21,8 @@ step by step, Artifactory layout, re-runs), `deploy/helm/governance/README.md` (
 | `governance_opa_evaluation_seconds{stage,outcome}` | OPA latency; `outcome=ERROR` rising ⇒ OPA or bundle problem |
 | `governance_decisions_total{stage,type}` | decision mix |
 | `governance_policy_revision_match` | 1 OK, 0 OPA runs a different revision than ACTIVE, -1 unknown |
-| `governance_outbox_pending` / `governance_outbox_failed` | Kafka publishing backlog / permanently failed commands (alert on failed > 0) |
-| `governance_inbox_retry` / `governance_kafka_deadletters_open` | events awaiting retry / dead letters (alert on open > 0) |
+| `governance_outbox_pending` / `governance_outbox_failed` | Kafka publishing backlog / commands whose publication attempts are used up (`kafka_outbox.status = 'BLOCKED'`, alert on > 0) |
+| `governance_inbox_retry` / `governance_kafka_deadletters_open` | events stored and not processed yet (`kafka_inbox.status = 'RECEIVED'`; their retries are carried by `governance_work_item`) / dead letters (alert on open > 0) |
 | `governance_approvals_pending` | human backlog |
 | `governance_approvals_legacy_pending` | pending approvals still owned by the legacy implementation (ADR 0011): must be 0 everywhere before the legacy code is removed |
 | `governance_approvals_resolved_total{stage,status,engine}` | approval outcomes by the implementation that produced them |
@@ -45,9 +45,12 @@ step by step, Artifactory layout, re-runs), `deploy/helm/governance/README.md` (
 |---|---|---|
 | 503 `POLICY_EVALUATION_UNAVAILABLE` | OPA down, no active release (local: nothing ACTIVE; release mode: release file missing or its id does not match its revisions), revision mismatch, `ready == false` | `GET /api/v1/admin/policy-releases/current` (`mode`, `source`, per-bundle match), OPA logs; clients retry with the same `Idempotency-Key`; release mode: see "Release mode operations" |
 | Request stuck in `SUBMITTED` | Orchestrator (or stand-in) down / outbox not relayed | `governance_outbox_pending`, Orchestrator logs |
-| Request `EVALUATION_ERROR` after PLAN_PROPOSED | stage 2 OPA failure; inbox retries (`max-evaluation-attempts`) then REJECT_PLAN is sent | fix OPA; resubmit |
-| `STALE_PLAN` | confirmed state moved while an approval was pending | resubmit the manifest (replan) |
-| Stage 2 `EVALUATION_ERROR` "Usage snapshot ... older than the plan" | Governance has not consumed the confirmed state the plan was computed against (`teams.repo.manifest` lag, missing read ACL, consumer disabled) | check the usage consumer logs/lag, `governance_usage_snapshots_total`; the inbox retries by itself; `GOVERNANCE_USAGE_REQUIRE_FRESH_SNAPSHOT=false` disables the guard (quotas may then undercount) |
+| Request `EVALUATION_ERROR` after PLAN_PROPOSED | stage 2 OPA failure; the `PROCESS_PLAN` work item retries with backoff (`governance.work.max-attempts`, v2 shows `VALIDATING_PLAN` with `POLICY_EVALUATION_RETRY`), then the event is quarantined and REJECT_PLAN is sent | fix OPA; resubmit |
+| `STALE_PLAN` | confirmed state moved while an approval was pending, or the Orchestrator refused the authorized plan as stale `governance.workflow.max-plan-attempts` times (before that limit a new plan is requested automatically: `REQUEST_REPLANNED` in the audit, reason code `PLAN_STALE_REPLANNING`) | resubmit the manifest (replan) |
+| Commands of one team stop leaving | an earlier command of the team is still `PENDING` (being retried); commands leave in `aggregate_sequence` order per team. A `BLOCKED` command holds back the later commands of its own request only | `SELECT id, request_id, status, attempts, last_error FROM kafka_outbox WHERE aggregate_key = '<team>' AND status IN ('PENDING','BLOCKED') ORDER BY aggregate_sequence`; fix Kafka, then set the row back to `PENDING` (or `CANCELLED` when it must not be sent) |
+| Dead letter `MESSAGE_ID_REUSED` | an event id arrived again with another content (contract violation by the producer); the first copy stays authoritative | compare the dead letter (`error` holds the second copy) with `kafka_inbox.payload`; report to the Orchestrator team; resolve the dead letter |
+| Inbox row `QUARANTINED` | the work item of the event used up its attempts (dead letter `HANDLER_EXHAUSTED`) | `last_error` on `kafka_inbox` and `governance_work_item`; a pending plan was refused at the Orchestrator (`REJECT_PLAN`), resubmit |
+| Stage 2 `EVALUATION_ERROR` "Usage snapshot ... older than the plan" | Governance has not consumed the confirmed state the plan was computed against (`teams.repo.manifest` lag, missing read ACL, consumer disabled) | check the usage consumer logs/lag, `governance_usage_snapshots_total`; the work item retries by itself; `GOVERNANCE_USAGE_REQUIRE_FRESH_SNAPSHOT=false` disables the guard (quotas may then undercount) |
 | `TEAM_QUOTA_EXCEEDED` although the team "has room" | reservations of in-flight plans count; or confirmed usage includes another repository of the team | `GET /api/v1/admin/teams/{id}/usage` (capacity per environment, repositories, open reservations) |
 | 409 `TEAM_CONFIGURATION_EXTERNAL` on a team edit | the team is owned by an external registry | edit the registry, or save with `source=governance` to take ownership (audited) |
 | Dead letters | poison record or handler bug | `GET /api/v1/admin/dead-letters`, fix, `POST /api/v1/admin/dead-letters/{id}/resolve` |
@@ -252,7 +255,7 @@ record (`engine`, `processInstanceId`).
 - **Schema**: the engine creates/upgrades `ACT_*` at startup (locked on every start after the first); Flyway owns
   the rest. `\dt act_*` and `SELECT * FROM act_ge_property` show the engine schema version. Never add `ACT_*` to
   Flyway, never create Governance tables through Flowable. History is cleaned nightly after 365 days
-  (`flowable.history-cleaning-after`); `audit_record` is the audit trail and is never cleaned by the engine.
+  (`flowable.history-cleaning-after`); `audit_event` is the audit trail and is never cleaned by the engine.
 - **Shutdown**: the executor stops accepting jobs and waits up to 20 s for running ones; in the `openshift` profile
   acquired jobs are handed back (`unlock-owned-jobs`) and replicas take turns acquiring (`global-acquire-lock-enabled`).
 
