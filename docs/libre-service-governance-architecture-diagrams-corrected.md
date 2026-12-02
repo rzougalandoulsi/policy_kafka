@@ -1,10 +1,12 @@
 # Libre Service — Governance Architecture and Sequence Diagrams
 
-**Status:** Target architecture / implementation reference  
+**Status:** Target architecture / implementation reference — revision 1.1, 2026-12-01  
 **Scope:** Normal team registration, governance configuration, policy lifecycle, repository manifest processing, approvals, execution and recovery.  
 **Companion:** `libre-service-governance-data-model.md` — Governance Data Model and Implementation Specification.
 
 All diagrams use Mermaid and can be rendered in GitHub Markdown. Message discriminators and endpoint names below are proposed logical contracts aligned with the companion document; map them to the actual Avro schemas and APIs during implementation. Migration campaigns, legacy exemption enrollment/import and repository splitting are deliberately excluded. Runtime use and retirement of existing exemptions are included.
+
+**Execution-plan contract:** Orchestrator calculates the diff internally and returns the executable CREATE, UPDATE and DELETE actions plus separate factual context. Governance evaluates the exact plan and never generates, filters or modifies its actions. Processor receives those same authorized semantic actions. `SUBMIT_MANIFEST` (logical PLAN) and `AUTHORIZE_PLAN` (logical EXECUTE) are proposed names on the existing topics.
 
 ## 1. System context (C4 Level 1)
 
@@ -53,7 +55,7 @@ flowchart TB
     end
     G -->|Produce commands| REQ
     REQ --> O[Orchestrator - Kafka Streams]
-    O -->|Produce facts and outcomes| RES
+    O -->|Proposed actions, factual context and outcomes| RES
     RES --> G
     T <-->|Team state| O
     R <-->|Repository state| O
@@ -154,9 +156,10 @@ sequenceDiagram
     G->>K: requests.manifest - SUBMIT_MANIFEST
     K->>O: Deliver plan command
     O->>S: Resolve team, ownership, resources and principals
-    O->>O: Calculate immutable plan and state token
+    O->>O: Calculate diff internally
+    O->>O: Generate and persist exact actions, dependencies and state token
     O->>K: response.manifest - PLAN_PROPOSED
-    K->>G: Deliver plan and factual context
+    K->>G: Deliver executable action plan and separate factual context
     G->>D: TX - inbox, plan artifact, evaluation work
     G->>A: Stage 2 - detect violations
     A-->>G: Findings and provenance
@@ -242,13 +245,40 @@ sequenceDiagram
     I-->>O: Relevant principal facts
     O->>S: Read confirmed aggregate and current resource facts
     S-->>O: Resource state and consumption
-    O->>O: Calculate diff, dependencies and projected usage
+    O->>O: Calculate diff internally
+    O->>O: Generate CREATE UPDATE DELETE actions with dependencies
+    O->>O: Derive before and effective after facts plus projected usage
     O->>O: Persist exact plan, digest and state token
-    O-->>G: response.manifest - PLAN_PROPOSED + bounded factual context
+    O-->>G: response.manifest - PLAN_PROPOSED with actions and separate facts
     Note over G: Store immutable plan evidence, not a live inventory
 ```
 
-The four store lookups are conceptual and can run in parallel if consistent. Actual Kafka Streams store routing, key/partition alignment and snapshot completeness must be validated. `PLAN_PROPOSED` includes `requestId`, `planId`, manifest/plan digests, `stateToken`, ownership and principal facts, before/after changes, usage before/after and safe execution peak, and completeness indicators. Missing facts are errors, not empty state. No policy configuration is sent to Orchestrator. Where facts are needed outside manifest processing, use `GET_CONTEXT`/`CONTEXT_RESULT` on the same two topics.
+The four store lookups are conceptual and can run in parallel if consistent. Actual Kafka Streams store routing, key/partition alignment and snapshot completeness must be validated. `PLAN_PROPOSED` includes `requestId`, `planId`, manifest/plan digests, `stateToken`, ownership and principal facts, the executable `actions[]` (action ID, operation, resource, exact payload and dependencies), separate `facts.actionFacts` keyed by action ID with confirmed before and effective after values, usage before/after and safe execution peak, and completeness indicators. Missing facts are errors, not empty state. No policy configuration is sent to Orchestrator. Where facts are needed outside manifest processing, use `GET_CONTEXT`/`CONTEXT_RESULT` on the same two topics.
+
+### Execution plan versus factual context
+
+```mermaid
+flowchart TD
+    DS[Complete desired-state manifest] --> DIFF[Orchestrator internal diff engine]
+    CS[Confirmed resource state] --> DIFF
+    DIFF --> ACT[Immutable executable actions - CREATE UPDATE DELETE]
+    DIFF --> FACT[Bounded factual context - before and effective after, ownership, usage]
+    ACT --> STORE[Orchestrator retained exact plan and digest]
+    ACT --> RESP[PLAN_PROPOSED on response.manifest]
+    FACT --> RESP
+    RESP --> G[Governance and OPA evaluate the whole plan]
+    G --> DEC{Final decision}
+    DEC -->|DENY| STOP[Reject entire plan]
+    DEC -->|REQUIRE_APPROVAL| F[Flowable and revalidation]
+    F --> G
+    DEC -->|ALLOW and APPLY| CMD[AUTHORIZE_PLAN on requests.manifest]
+    DEC -->|ALLOW and DRY_RUN| DR[Report only]
+    CMD --> CHECK[Orchestrator verifies exact digest and state]
+    STORE --> CHECK
+    CHECK --> P[Processor receives exact authorized actions]
+```
+
+The factual context is evidence, not another execution plan. `UPDATE` can contain a patch: the Orchestrator supplies the full effective values necessary to evaluate policy. `CREATE` cannot inherit a legacy exemption. For unchanged resources, include only facts needed by full-state, ownership, aggregate or dependency policies. A zero-action plan still requires all applicable policy checks. Findings can identify an action ID or an aggregate subject. Governance never authorizes a subset of a denied plan.
 
 ## 8. OPA — two-pass evaluation and targeted exemption lookup
 
@@ -260,7 +290,7 @@ sequenceDiagram
     G->>D: Read configuration revisions and selected policy release
     G->>D: Persist evaluation attempt and immutable base context
     G->>A: POST /v1/data/governance/core/evaluation/violations
-    Note over G,A: Base facts + stage + trusted parameters - no grant inventory
+    Note over G,A: Exact plan actions + base facts + stage + trusted parameters - no grant inventory
     A-->>G: Raw findings, approval obligations and bundle provenance
     G->>G: Validate output and expected release
     alt Valid finding set
@@ -292,7 +322,7 @@ sequenceDiagram
     participant D as PostgreSQL
     participant A as OPA
     G->>O: Request plan
-    O-->>G: UPDATE legacy topic, retention 30 days to 20 days
+    O-->>G: UPDATE action with retention payload 20 days and factual before 30 days
     G->>A: Detect violations (limit 7 days)
     A-->>G: Retention finding for exact existing resource
     G->>D: Find active exemption for incarnation and policy/property
@@ -305,7 +335,7 @@ sequenceDiagram
     G->>D: Tighten exemption to confirmed 20-day boundary
     Note over G,D: Do not tighten on approval or unconfirmed execution
     G->>O: Later manifest - request new plan
-    O-->>G: UPDATE retention 20 days to 25 days
+    O-->>G: UPDATE action with retention payload 25 days and factual before 20 days
     G->>A: Detect and evaluate with current applicable exemption
     A-->>G: DENY - violation worsens
     G->>D: Persist rejection - no execution authorization
@@ -317,7 +347,7 @@ The same principle permits preserving an invalid name or updating another compli
 
 ```mermaid
 flowchart TB
-    P[Immutable plan and factual context] --> E[Two-pass OPA evaluation]
+    P[Immutable executable actions and separate factual context] --> E[Two-pass OPA evaluation]
     E --> Q{Final outcome}
     Q -->|DENY| D[Persist findings and REJECTED]
     Q -->|ERROR| ER[Persist technical error and bounded retry]
@@ -563,7 +593,7 @@ sequenceDiagram
     G->>O: requests.manifest - AUTHORIZE_PLAN
     O->>O: Accept exact command once
     loop Eligible actions in dependency order
-        O->>P: processor.request - action ID and parameters
+        O->>P: processor.request - original action ID and exact parameters
         P->>CC: Execute operation
         CC-->>P: Result or ambiguous outcome
         P-->>O: processor.response - action result
@@ -909,7 +939,7 @@ This is the client-facing request projection, not a replacement human-workflow e
 ### Implementation invariants
 
 - No resource inventory tables or full compacted-topic materialization in Governance.
-- Planning is read-only with respect to deployed resources and confirmed state. Only an authorized execute command may dispatch Processor actions.
+- Planning is read-only with respect to deployed resources and confirmed state. Only an authorized execute command may dispatch the exact stored Processor actions. Governance cannot filter a denied action out of the plan, mutate an action payload or regenerate a plan. Any change requires a new planning attempt and evaluation.
 - Complete manifests replace the desired state of their defined repository scope, not the entire team.
 - Team-wide quota validation uses confirmed facts and safe projected execution peak; no legacy quota exception is needed for the agreed initial quota strategy.
 - Stage 1 admission never implies Stage 2 authorization. Deferred checks must be resolved before execution.
@@ -923,7 +953,7 @@ This is the client-facing request projection, not a replacement human-workflow e
 ### Facts and decisions to verify before coding
 
 1. Confirm whether the repository topic contains desired or confirmed state, and whether `teams.store` is authoritative confirmed applied state; quota and exemption lifecycle require confirmed facts.
-2. Establish stable resource incarnation IDs, canonical resource identity and plan digest rules, and the exact facts covered by the state token.
+2. Establish stable resource incarnation IDs, action IDs, actual executable payload/dependency schemas, effective after-state facts, canonical resource identity and plan digest rules, and the exact facts covered by the state token.
 3. Inspect the real Kafka Streams topology, task/store locality, team-based routing, Avro schemas and logical command deduplication support.
 4. Define trusted caller-to-team binding, repository ownership and required context at admission; authorize all plan/result reads.
 5. Verify that all conflicting writes are coordinated through the platform, or design external-writer reconciliation and safe backend preconditions.

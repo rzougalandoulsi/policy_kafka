@@ -1,3 +1,4 @@
+import { safeReturnTo } from '@/lib/utils';
 import {
   createContext,
   useCallback,
@@ -108,7 +109,7 @@ export function AuthProvider({ children, cfg = config }: { children: ReactNode; 
       entitlements: entitlements(session, cfg),
       config: cfg,
       login: async (returnTo) => {
-        await manager.signinRedirect({ state: { returnTo: returnTo ?? window.location.pathname } });
+        await manager.signinRedirect({ state: { returnTo: safeReturnTo(returnTo ?? window.location.pathname) } });
       },
       loginWithToken: (token) => {
         const s = sessionFromToken(token.trim(), 'token', cfg);
@@ -133,7 +134,7 @@ export function AuthProvider({ children, cfg = config }: { children: ReactNode; 
         const u = await manager.signinCallback();
         adopt(fromUser(u ?? null));
         const st = (u?.state ?? {}) as { returnTo?: string };
-        return st.returnTo && st.returnTo !== '/callback' ? st.returnTo : '/';
+        return safeReturnTo(st.returnTo);
       },
     }),
     [status, session, cfg, manager, adopt, fromUser],

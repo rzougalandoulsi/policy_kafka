@@ -1,23 +1,156 @@
 [
   {
-    "type": "record", "name": "SubmitManifestPayload", "namespace": "com.itland.platform.avro",
+    "type": "record",
+    "name": "SubmitManifestPayload",
+    "namespace": "com.itland.platform.avro",
     "fields": [
-      {"name": "manifest", "type": "com.itland.orchestrator.avro.RepoDesired"},
-      {"name": "manifestDigest", "type": "string", "doc": "SHA-256 hex of the canonical manifest JSON"}
+      {
+        "name": "manifest",
+        "type": "com.itland.orchestrator.avro.RepoDesired"
+      },
+      {
+        "name": "manifestDigest",
+        "type": "string",
+        "doc": "SHA-256 hex of the canonical manifest JSON"
+      },
+      {
+        "name": "dryRun",
+        "type": "boolean",
+        "doc": "True: plan and report only. The plan can never be authorized and is discarded.",
+        "default": false
+      }
     ]
   },
   {
-    "type": "record", "name": "AuthorizePlanPayload", "namespace": "com.itland.platform.avro",
+    "type": "record",
+    "name": "AuthorizePlanPayload",
+    "namespace": "com.itland.platform.avro",
     "fields": [
-      {"name": "stateVersion", "type": "long", "doc": "Confirmed-state version the plan was computed against"},
-      {"name": "authorizationExpiresAt", "type": {"type": "long", "logicalType": "timestamp-millis"}}
+      {
+        "name": "stateVersion",
+        "type": "long",
+        "doc": "Confirmed-state version the plan was computed against"
+      },
+      {
+        "name": "authorizationExpiresAt",
+        "type": {
+          "type": "long",
+          "logicalType": "timestamp-millis"
+        }
+      },
+      {
+        "name": "expectedStateToken",
+        "type": [
+          "null",
+          "string"
+        ],
+        "doc": "Opaque token of the plan being authorized; execution is refused with PLAN_STALE when the backend's current token differs.",
+        "default": null
+      },
+      {
+        "name": "teamFencingToken",
+        "type": [
+          "null",
+          "long"
+        ],
+        "doc": "Generation of the team execution slot. A command carrying a token lower than one already seen for the team is refused.",
+        "default": null
+      },
+      {
+        "name": "authorizationReference",
+        "type": [
+          "null",
+          "string"
+        ],
+        "doc": "Governance execution_authorization id, for correlation only.",
+        "default": null
+      }
     ]
   },
   {
-    "type": "record", "name": "RejectPlanPayload", "namespace": "com.itland.platform.avro",
+    "type": "record",
+    "name": "RejectPlanPayload",
+    "namespace": "com.itland.platform.avro",
     "fields": [
-      {"name": "reasonCode", "type": "string"},
-      {"name": "violations", "type": {"type": "array", "items": "com.itland.platform.avro.PolicyViolation"}, "default": []}
+      {
+        "name": "reasonCode",
+        "type": "string"
+      },
+      {
+        "name": "violations",
+        "type": {
+          "type": "array",
+          "items": "com.itland.platform.avro.PolicyViolation"
+        },
+        "default": []
+      }
+    ]
+  },
+  {
+    "type": "record",
+    "name": "GetContextPayload",
+    "namespace": "com.itland.platform.avro",
+    "doc": "Ask for facts without planning.",
+    "fields": [
+      {
+        "name": "queryId",
+        "type": "string"
+      },
+      {
+        "name": "scopes",
+        "type": {
+          "type": "array",
+          "items": "string"
+        },
+        "doc": "TEAM | OWNERSHIP | USAGE | PRINCIPALS | RESOURCES",
+        "default": []
+      },
+      {
+        "name": "resourceKeys",
+        "type": {
+          "type": "array",
+          "items": "string"
+        },
+        "default": []
+      }
+    ]
+  },
+  {
+    "type": "record",
+    "name": "GetPlanStatusPayload",
+    "namespace": "com.itland.platform.avro",
+    "doc": "Ask what happened to a plan and to the execute command sent for it.",
+    "fields": [
+      {
+        "name": "executeCommandId",
+        "type": [
+          "null",
+          "string"
+        ],
+        "doc": "commandId of the AUTHORIZE_PLAN being recovered, when one was published.",
+        "default": null
+      }
+    ]
+  },
+  {
+    "type": "record",
+    "name": "RegisterTeamPayload",
+    "namespace": "com.itland.platform.avro",
+    "doc": "Team identity and general metadata only. Prefixes, quotas and exceptions never travel here.",
+    "fields": [
+      {
+        "name": "displayName",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "name": "metadata",
+        "type": {
+          "type": "map",
+          "values": "string"
+        },
+        "default": {}
+      }
     ]
   }
 ]

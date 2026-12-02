@@ -1,7 +1,7 @@
 import { globMatch } from './glob';
 import { diffJson } from './json-diff';
 import { readTar, summarizeTestReport } from './bundle';
-import { shortId, stableStringify } from './utils';
+import { safeReturnTo, shortId, stableStringify } from './utils';
 
 describe('glob (OPA glob.match without delimiters)', () => {
   it.each([
@@ -80,5 +80,16 @@ describe('utils', () => {
   });
   it('stringifies with sorted keys', () => {
     expect(stableStringify({ b: 1, a: { d: 1, c: 2 } }, 0)).toBe('{"a":{"c":2,"d":1},"b":1}');
+  });
+});
+
+describe('safeReturnTo', () => {
+  it('keeps same-origin application paths', () => {
+    expect(safeReturnTo('/teams/team-a?tab=usage')).toBe('/teams/team-a?tab=usage');
+  });
+  it('rejects anything that can leave the origin', () => {
+    for (const v of ['//evil.example', '/\\evil.example', 'https://evil.example', 'evil', '/callback', undefined, 42]) {
+      expect(safeReturnTo(v)).toBe('/');
+    }
   });
 });

@@ -41,3 +41,14 @@ export function sortKeys(value: unknown): unknown {
   }
   return value;
 }
+
+/**
+ * Post-login target. Only same-origin application paths are accepted: a value that a browser or the router could
+ * read as another origin (protocol-relative "//host", a backslash variant, a scheme) falls back to the home page.
+ */
+export function safeReturnTo(value: unknown, fallback = '/'): string {
+  if (typeof value !== 'string' || !value.startsWith('/')) return fallback;
+  if (value.startsWith('//') || value.includes('\\') || /[\u0000-\u001f]/.test(value)) return fallback;
+  if (value === '/callback' || value.startsWith('/callback?')) return fallback;
+  return value;
+}

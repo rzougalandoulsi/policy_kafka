@@ -55,3 +55,38 @@ never populated; the `<team>.status` feedback stream was never written.
 Read `requests.manifest`, `request.status`, `teams`; write `response.manifest`, `teams.changes`, `teams.repo.manifest`
 (read+write), `<team>.status`; all operations on its Streams-internal topics, group and transactional ids (prefixed with
 the application id); `Describe` on the cluster. `deploy/kafka/acls.sh` grants the stand-in a smaller subset.
+
+## Requirements added by contract version 2 (target architecture)
+
+The orchestrator simulator implements all of the following (`OrchestratorLogic`, tests in `OrchestratorLogicV2Test`);
+the real Orchestrator needs the same behaviour before Governance can use resource exemptions, team-wide quotas from
+facts and recovery. Field-level detail is in `docs/kafka-contract.md`, section "Contract version 2".
+
+1. **Plan with facts.** `PLAN_PROPOSED` carries the executable actions and, separately, the facts: confirmed `before`
+   and effective `after` per action, team-wide usage with the conservative execution peak, ownership, referenced
+   principals. When a fact cannot be resolved, say so (`complete = false`, `missing`); never substitute an empty state.
+2. **Update actions.** An update payload is a patch; the effective after-state is in the facts.
+3. **Resource incarnation.** Every existing resource has an identifier that changes when the resource is removed and
+   created again under the same name. A create reports the new incarnation in its result. Without it Governance never
+   applies a legacy exemption. In the simulator the incarnation is a random id assigned on confirmed creation.
+4. **State token.** One opaque token per plan covering the team aggregate, the repository, ownership and referenced
+   principals. The simulator derives it from a generation counter per team and environment.
+5. **Checks before dispatch**, in this order: plan exists; payload present; decision id present; plan id and digest
+   equal the stored plan; not a dry-run plan; authorization not expired; fencing token not lower than the highest
+   accepted for the team; plan still valid; expected and current state token equal the plan's. The last three answer
+   `PLAN_STALE` and nothing reaches the Processor.
+6. **Acceptance exactly once.** `EXECUTION_STARTED` is published when the execute command is accepted. The same
+   `commandId` delivered again returns the earlier outcome.
+7. **Exact dispatch.** The stored actions go to the Processor unchanged, dependencies before dependents. A plan
+   without actions completes without dispatch.
+8. **Results per action** with `actionId`, status, incarnation and confirmed state; the terminal event carries the
+   resulting state token.
+9. **`GET_PLAN_STATUS`** by plan id, answerable after the plan left the pending set (status, accepted execute command,
+   freshness, results).
+10. **`GET_CONTEXT`** for usage, ownership and resource facts without planning.
+11. **`REGISTER_TEAM`**, idempotent, carrying identity and general metadata only.
+12. **Dry run.** A plan requested with `dryRun` is reported and can never be executed.
+
+Not modelled by the simulator, to settle with the real backend: where a registered team is stored (the `teams` topic
+has no Avro record in this repository), action results with status `UNKNOWN` or `SKIPPED`, stopping dependents when a
+dependency fails, and plan lookup across Kafka Streams subtopologies.

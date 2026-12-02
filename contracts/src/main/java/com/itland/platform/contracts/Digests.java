@@ -54,6 +54,23 @@ public final class Digests {
     return sha256(sb.toString());
   }
 
+  /** Canonicalization version carried in PLAN_PROPOSED when {@link #planDigestV2} was used. */
+  public static final int CANONICALIZATION_V2 = 2;
+
+  /**
+   * Version 2 plan digest: everything that affects execution. Each action contributes its id, operation, typed
+   * identity with incarnation, exact payload and dependencies; the plan contributes the manifest digest and the
+   * opaque state token it was computed against. Transport timestamps and the plan id are excluded.
+   */
+  public static String planDigestV2(List<PlannedAction> actions, String manifestDigest, String stateToken) {
+    StringBuilder sb = new StringBuilder();
+    sb.append("v=").append(CANONICALIZATION_V2).append('\n');
+    sb.append("manifest=").append(manifestDigest).append('\n');
+    sb.append("stateToken=").append(stateToken == null ? "" : stateToken).append('\n');
+    actions.stream().map(Digests::canonicalActionV2).sorted().forEach(a -> sb.append(a).append('\n'));
+    return sha256(sb.toString());
+  }
+
   /** Stable, content-derived action identifier (same action in two plans gets the same id). */
   public static String actionId(String resourceType, String resourceName, String actionType) {
     return sha256(resourceType + "|" + resourceName + "|" + actionType).substring(0, 24);
@@ -75,6 +92,13 @@ public final class Digests {
   private static String canonicalAction(PlannedAction a) {
     return "action=" + a.getResourceType() + "|" + a.getResourceName() + "|" + a.getActionType()
         + "|" + sortedMap(a.getPayload());
+  }
+
+  private static String canonicalActionV2(PlannedAction a) {
+    return "action=" + a.getActionId() + "|" + a.getOperation() + "|" + a.getResourceType() + "|" + a.getResourceKey()
+        + "|" + (a.getIncarnationId() == null ? "" : a.getIncarnationId()) + "|" + a.getActionType()
+        + "|" + sortedMap(a.getPayload())
+        + "|deps=" + a.getDependsOn().stream().sorted().collect(Collectors.joining(",", "[", "]"));
   }
 
   private static String sortedMap(Map<String, String> map) {

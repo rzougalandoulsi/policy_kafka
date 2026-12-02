@@ -7,19 +7,12 @@ metadata:
   labels:
     {{- include "governance.labels" . | nindent 4 }}
 data:
+  {{- /* One merged document: values governance.config may carry its own top-level "governance" or "spring" keys, and a
+         second occurrence of a key in the same YAML document stops Spring at startup (duplicate key). */}}
+  {{- $oidc := .Values.governance.oidc }}
+  {{- $security := dict "issuer-uri" $oidc.issuerUri "teams-claim" $oidc.teamsClaim "environments-claim" $oidc.environmentsClaim "roles-claim" $oidc.rolesClaim }}
+  {{- $jwt := dict "issuer-uri" $oidc.issuerUri }}
+  {{- $base := dict "governance" (dict "security" $security) "spring" (dict "security" (dict "oauth2" (dict "resourceserver" (dict "jwt" $jwt)))) }}
+  {{- $merged := mergeOverwrite $base (deepCopy (.Values.governance.config | default dict)) }}
   application.yml: |
-    governance:
-      security:
-        issuer-uri: {{ .Values.governance.oidc.issuerUri | quote }}
-        teams-claim: {{ .Values.governance.oidc.teamsClaim | quote }}
-        environments-claim: {{ .Values.governance.oidc.environmentsClaim | quote }}
-        roles-claim: {{ .Values.governance.oidc.rolesClaim | quote }}
-    spring:
-      security:
-        oauth2:
-          resourceserver:
-            jwt:
-              issuer-uri: {{ .Values.governance.oidc.issuerUri | quote }}
-{{- if .Values.governance.config }}
-{{ toYaml .Values.governance.config | indent 4 }}
-{{- end }}
+{{ toYaml $merged | indent 4 }}

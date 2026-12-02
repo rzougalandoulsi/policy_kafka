@@ -37,6 +37,14 @@ echo ">> decision outputs against contracts/output.schema.json"
 validate contracts/output.schema.json "$outputs"/*.json || status=1
 echo ">> expected decisions against contracts/output.schema.json"
 validate contracts/output.schema.json tests/fixtures/expected/*.json || status=1
+echo ">> contract 3.0 worked examples against contracts/v3"
+for n in input detection decision; do
+  validate "contracts/v3/$n.schema.json" "contracts/v3/examples/$n.json" || status=1
+done
+# The schema itself must refuse an ALLOW that still carries a blocking finding.
+if validate contracts/v3/decision.schema.json contracts/v3/examples/invalid-decision-allow-with-blocking.json >/dev/null 2>&1; then
+  echo "contracts/v3/decision.schema.json accepted an ALLOW with a blocking finding"; status=1
+fi
 echo ">> merged catalogue against contracts/catalog.schema.json"
 mkdir -p dist
 $OPA eval -b bundles/core -b bundles/manifests -b bundles/naming -b bundles/quotas -b bundles/resources -b bundles/changes --format=json 'data.governance.core.policy_catalog' \

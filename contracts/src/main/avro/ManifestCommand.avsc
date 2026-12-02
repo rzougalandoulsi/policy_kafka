@@ -4,20 +4,100 @@
   "namespace": "com.itland.platform.avro",
   "doc": "Governance -> Orchestrator command on requests.manifest. Kafka key = teamId. Subject (RecordNameStrategy) = com.itland.platform.avro.ManifestCommand.",
   "fields": [
-    {"name": "commandId", "type": "string"},
-    {"name": "commandType", "type": "com.itland.platform.avro.ManifestCommandType"},
-    {"name": "requestId", "type": "string"},
-    {"name": "teamId", "type": "string"},
-    {"name": "repositoryId", "type": "string"},
-    {"name": "environment", "type": "string"},
-    {"name": "planId", "type": ["null", "string"], "default": null},
-    {"name": "planDigest", "type": ["null", "string"], "default": null},
-    {"name": "decisionId", "type": ["null", "string"], "default": null},
-    {"name": "occurredAt", "type": {"type": "long", "logicalType": "timestamp-millis"}},
-    {"name": "payload", "type": [
-      "com.itland.platform.avro.SubmitManifestPayload",
-      "com.itland.platform.avro.AuthorizePlanPayload",
-      "com.itland.platform.avro.RejectPlanPayload"
-    ]}
+    {
+      "name": "commandId",
+      "type": "string"
+    },
+    {
+      "name": "commandType",
+      "type": "com.itland.platform.avro.ManifestCommandType"
+    },
+    {
+      "name": "requestId",
+      "type": "string"
+    },
+    {
+      "name": "teamId",
+      "type": "string"
+    },
+    {
+      "name": "repositoryId",
+      "type": "string"
+    },
+    {
+      "name": "environment",
+      "type": "string"
+    },
+    {
+      "name": "planId",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "planDigest",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "decisionId",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "occurredAt",
+      "type": {
+        "type": "long",
+        "logicalType": "timestamp-millis"
+      }
+    },
+    {
+      "name": "contractVersion",
+      "type": "int",
+      "doc": "2 once the sender fills operation, facts and state token.",
+      "default": 1
+    },
+    {
+      "name": "producerId",
+      "type": "string",
+      "default": "governance"
+    },
+    {
+      "name": "causationId",
+      "type": [
+        "null",
+        "string"
+      ],
+      "doc": "Identity of the message this one answers or follows.",
+      "default": null
+    },
+    {
+      "name": "sequence",
+      "type": [
+        "null",
+        "long"
+      ],
+      "doc": "Monotonic per team for the producer; gaps are allowed, reordering is not.",
+      "default": null
+    },
+    {
+      "name": "payload",
+      "type": [
+        "com.itland.platform.avro.SubmitManifestPayload",
+        "com.itland.platform.avro.AuthorizePlanPayload",
+        "com.itland.platform.avro.RejectPlanPayload",
+        "com.itland.platform.avro.GetContextPayload",
+        "com.itland.platform.avro.GetPlanStatusPayload",
+        "com.itland.platform.avro.RegisterTeamPayload"
+      ]
+    }
   ]
 }

@@ -63,6 +63,7 @@
                 <import>${project.basedir}/src/main/avro/ManifestSpecs.avsc</import>
                 <import>${project.basedir}/src/main/avro/RepoDesired.avsc</import>
                 <import>${project.basedir}/src/main/avro/GovernanceTypes.avsc</import>
+                <import>${project.basedir}/src/main/avro/PlanFacts.avsc</import>
                 <import>${project.basedir}/src/main/avro/CommandPayloads.avsc</import>
                 <import>${project.basedir}/src/main/avro/EventPayloads.avsc</import>
               </imports>

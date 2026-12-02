@@ -44,6 +44,33 @@ class SchemaCompatibilityTest {
     assertBackwardCompatible(LEGACY_END_OF_BATCH, EndOfBatch.getClassSchema());
   }
 
+  /**
+   * Contract version 2 is additive: a consumer on the new schemas reads every command and event written with the
+   * version 1 schemas (kept under src/test/resources/avro-v1). The reverse does not hold for the new payload
+   * types, which is why both enums carry an UNKNOWN reader default and receivers reject or quarantine it.
+   */
+  @Test
+  void contractVersion2ReadsVersion1CommandsAndEvents() throws Exception {
+    Schema.Parser v1 = new Schema.Parser();
+    Schema command = null;
+    Schema event = null;
+    for (String name : new String[] {"ManifestSpecs", "RepoDesired", "GovernanceTypes", "CommandPayloads", "EventPayloads", "ManifestCommand", "ManifestEvent"}) {
+      try (var in = getClass().getResourceAsStream("/avro-v1/" + name + ".avsc")) {
+        Schema parsed = v1.parse(in);
+        if (name.equals("ManifestCommand")) command = parsed;
+        if (name.equals("ManifestEvent")) event = parsed;
+      }
+    }
+    assertBackwardCompatible(com.itland.platform.avro.ManifestCommand.getClassSchema(), command);
+    assertBackwardCompatible(com.itland.platform.avro.ManifestEvent.getClassSchema(), event);
+  }
+
+  @Test
+  void typeEnumsDeclareTheUnknownReaderDefault() {
+    assertThat(com.itland.platform.avro.ManifestCommandType.getClassSchema().getEnumDefault()).isEqualTo("UNKNOWN");
+    assertThat(com.itland.platform.avro.ManifestEventType.getClassSchema().getEnumDefault()).isEqualTo("UNKNOWN");
+  }
+
   private static void assertBackwardCompatible(Schema reader, Schema writer) {
     var result = SchemaCompatibility.checkReaderWriterCompatibility(reader, writer);
     assertThat(result.getType())

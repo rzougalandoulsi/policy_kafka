@@ -1,6 +1,13 @@
 spring:
   application:
     name: governance
+  task:
+    scheduling:
+      # Six @Scheduled jobs share this pool. With the default of one thread a slow inbox retry (it calls OPA) delays the
+      # outbox relay, so commands sit unpublished.
+      pool:
+        size: ${GOVERNANCE_SCHEDULER_THREADS:4}
+      thread-name-prefix: gov-sched-
   datasource:
     url: ${GOVERNANCE_DB_URL:jdbc:postgresql://localhost:5432/governance}
     username: ${GOVERNANCE_DB_USER:governance}

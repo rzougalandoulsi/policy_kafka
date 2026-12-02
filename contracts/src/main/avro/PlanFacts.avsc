@@ -1,0 +1,169 @@
+[
+  {
+    "type": "record",
+    "name": "OwnershipFact",
+    "namespace": "com.itland.platform.avro",
+    "doc": "Who owns the repository the plan belongs to, as the backend knows it.",
+    "fields": [
+      {
+        "name": "teamId",
+        "type": "string"
+      },
+      {
+        "name": "repositoryId",
+        "type": "string"
+      },
+      {
+        "name": "ownerTeamId",
+        "type": [
+          "null",
+          "string"
+        ],
+        "doc": "Null when the repository is not registered yet.",
+        "default": null
+      }
+    ]
+  },
+  {
+    "type": "record",
+    "name": "PrincipalFact",
+    "namespace": "com.itland.platform.avro",
+    "doc": "A principal referenced by the plan.",
+    "fields": [
+      {
+        "name": "principalId",
+        "type": "string"
+      },
+      {
+        "name": "type",
+        "type": "string",
+        "doc": "SERVICE_ACCOUNT | IDENTITY_POOL | GROUP_MAPPING | USER",
+        "default": ""
+      },
+      {
+        "name": "ownerTeamId",
+        "type": [
+          "null",
+          "string"
+        ],
+        "default": null
+      }
+    ]
+  },
+  {
+    "type": "record",
+    "name": "ActionFacts",
+    "namespace": "com.itland.platform.avro",
+    "doc": "Confirmed state before and effective state after one action, each a JSON object. Null has operation-specific meaning (before of a CREATE, after of a removal); a missing entry is a contract error.",
+    "fields": [
+      {
+        "name": "before",
+        "type": [
+          "null",
+          "string"
+        ],
+        "default": null
+      },
+      {
+        "name": "after",
+        "type": [
+          "null",
+          "string"
+        ],
+        "default": null
+      }
+    ]
+  },
+  {
+    "type": "record",
+    "name": "UsageFact",
+    "namespace": "com.itland.platform.avro",
+    "doc": "Team-wide consumption of one metric in the quota scope.",
+    "fields": [
+      {
+        "name": "scope",
+        "type": "string"
+      },
+      {
+        "name": "before",
+        "type": "long",
+        "doc": "Confirmed usage"
+      },
+      {
+        "name": "after",
+        "type": "long",
+        "doc": "Usage if every action succeeds"
+      },
+      {
+        "name": "executionPeak",
+        "type": "long",
+        "doc": "Confirmed usage plus every positive allocation of the plan, removals not credited"
+      }
+    ]
+  },
+  {
+    "type": "record",
+    "name": "PlanFacts",
+    "namespace": "com.itland.platform.avro",
+    "doc": "Evidence for policy evaluation. Not an alternative representation of the actions.",
+    "fields": [
+      {
+        "name": "complete",
+        "type": "boolean",
+        "doc": "False when any fact the plan needs could not be resolved; Governance then refuses to decide."
+      },
+      {
+        "name": "missing",
+        "type": {
+          "type": "array",
+          "items": "string"
+        },
+        "doc": "Names of the facts that could not be resolved.",
+        "default": []
+      },
+      {
+        "name": "ownership",
+        "type": [
+          "null",
+          "com.itland.platform.avro.OwnershipFact"
+        ],
+        "default": null
+      },
+      {
+        "name": "principals",
+        "type": {
+          "type": "array",
+          "items": "com.itland.platform.avro.PrincipalFact"
+        },
+        "default": []
+      },
+      {
+        "name": "actionFacts",
+        "type": {
+          "type": "map",
+          "values": "com.itland.platform.avro.ActionFacts"
+        },
+        "doc": "Keyed by actionId.",
+        "default": {}
+      },
+      {
+        "name": "unchangedResources",
+        "type": {
+          "type": "map",
+          "values": "string"
+        },
+        "doc": "resourceKey -> JSON object, only for resources that full-state or aggregate policies need.",
+        "default": {}
+      },
+      {
+        "name": "usage",
+        "type": {
+          "type": "map",
+          "values": "com.itland.platform.avro.UsageFact"
+        },
+        "doc": "Keyed by metric, e.g. TOPIC_PARTITIONS.",
+        "default": {}
+      }
+    ]
+  }
+]

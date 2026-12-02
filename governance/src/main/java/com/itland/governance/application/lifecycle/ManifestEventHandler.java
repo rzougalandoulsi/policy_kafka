@@ -107,6 +107,8 @@ public class ManifestEventHandler {
         RequestStatus target = "STALE_PLAN".equals(p.getReasonCode()) ? RequestStatus.STALE_PLAN : RequestStatus.REJECTED_BY_ORCHESTRATOR;
         yield terminal(request, event, target, p.getReasonCode() + ": " + p.getMessage());
       }
+      // Contract version 2 event types are not handled until the request core speaks that version (plan Phase 2).
+      default -> Outcome.ignored("UNSUPPORTED_EVENT_TYPE");
     };
   }
 

@@ -1,0 +1,35 @@
+{
+  "contractVersion": 3,
+  "evaluationComplete": true,
+  "evaluatedPolicyGroups": [
+    "core",
+    "manifests",
+    "naming",
+    "quotas",
+    "resources",
+    "changes"
+  ],
+  "findings": [
+    {
+      "findingKey": "TOPIC_NAMING:AUTHORIZED_PREFIX:ACTION_PLAN:TOPIC:development/legacy-orders:existing-incarnation:/name:UPDATE:action-001",
+      "policyId": "TOPIC_NAMING",
+      "policySemanticsVersion": "1",
+      "constraintKey": "AUTHORIZED_PREFIX",
+      "effect": "DENY",
+      "grantKindsAccepted": [
+        "PRINCIPAL_EXCEPTION",
+        "RESOURCE_LEGACY"
+      ],
+      "subjectKind": "RESOURCE",
+      "subjectKey": "TOPIC:development/legacy-orders",
+      "resourceType": "TOPIC",
+      "resourceKey": "development/legacy-orders",
+      "incarnationId": "existing-incarnation",
+      "propertyPath": "/name",
+      "operation": "UPDATE",
+      "actionId": "action-001"
+    }
+  ],
+  "approvalRequirements": [],
+  "missingContext": []
+}

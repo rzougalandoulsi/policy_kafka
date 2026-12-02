@@ -53,3 +53,69 @@ Authorization responses must reach the owner of the pending plan. Required desig
 ## ACLs (deploy/kafka/acls.sh)
 
 Only `User:governance` may write `requests.manifest`; only `User:orchestrator` may write `response.manifest` and `teams.repo.manifest`; Governance may read `teams.repo.manifest` (groups `governance`, `governance-usage`); the Processor principal can read `teams.changes` and write `request.status` only.
+
+## Contract version 2 (additive, 2026-12-02)
+
+Version 2 extends both envelopes and payloads without renaming or removing anything; a version 1 record is still read
+by the new schemas (`SchemaCompatibilityTest`). A sender marks a version 2 message with `contractVersion = 2`. The
+Orchestrator answers a version 1 command exactly as before and a version 2 command as described here. Governance still
+sends version 1 until the request core is rebuilt (ADR 0012, plan Phase 2); the orchestrator simulator serves both.
+
+### Envelope
+`ManifestCommand` and `ManifestEvent` gain `contractVersion` (default 1), `producerId`, `causationId` (the message this
+one answers) and `sequence` (monotonic per team for the producer). Both type enums gain an `UNKNOWN` reader default:
+a consumer on an older schema resolves a newer symbol to it and must refuse the command or quarantine the event.
+
+### Commands on `requests.manifest`
+| Type | Payload | Meaning |
+|---|---|---|
+| `SUBMIT_MANIFEST` | + `dryRun` | Plan only. With `dryRun` the plan can never be authorized. |
+| `AUTHORIZE_PLAN` | + `expectedStateToken`, `teamFencingToken`, `authorizationReference` | Execute the exact stored plan. Both tokens are required in version 2. |
+| `REJECT_PLAN` | unchanged | Discard a pending plan. |
+| `GET_PLAN_STATUS` | `GetPlanStatusPayload{executeCommandId?}`, envelope `planId` | Ask what happened to a plan. |
+| `GET_CONTEXT` | `GetContextPayload{queryId, scopes[], resourceKeys[]}` | Facts without planning. |
+| `REGISTER_TEAM` | `RegisterTeamPayload{displayName, metadata}` | Identity and general metadata only; never prefixes, quotas or exceptions. |
+
+### Events on `response.manifest`
+| Type | Payload | Meaning |
+|---|---|---|
+| `PLAN_PROPOSED` | + `canonicalizationVersion`, `stateToken`, `facts`, `validUntil`, `dryRun` | Executable actions plus separate facts. |
+| `EXECUTION_STARTED` | `ExecutionStartedPayload{executeCommandId, actionCount}` | The execute command was accepted once; actions are being dispatched. Not sent for a plan without actions. |
+| `PLAN_STALE` | `PlanStalePayload{reasonCode, message, currentStateToken}` | Refused before any dispatch. `STATE_CHANGED`, `PLAN_EXPIRED` or `FENCED`. Replaces `MANIFEST_REJECTED(STALE_PLAN)` of version 1. |
+| `MANIFEST_COMPLETED` / `MANIFEST_FAILED` | + `executeCommandId`, `resultingStateToken`; results per action | Terminal outcome. |
+| `PLAN_STATUS` | `PlanStatusPayload{status, executeCommandId, fresh, currentStateToken, results[]}` | Answer to `GET_PLAN_STATUS`. Status: `UNKNOWN_PLAN`, `PROPOSED`, `DISCARDED`, `EXPIRED`, `EXECUTING`, `COMPLETED`, `FAILED`. |
+| `CONTEXT_RESULT` | `ContextResultPayload{queryId, stateToken, facts}` | Answer to `GET_CONTEXT`. |
+| `TEAM_REGISTERED` | `TeamRegisteredPayload{success, message}` | Registering an existing team again succeeds. |
+| `MANIFEST_REJECTED` | unchanged; new reason `DRY_RUN_PLAN` | Integrity failures (`UNKNOWN_PLAN`, `DIGEST_MISMATCH`, `MISSING_DECISION`, `AUTHORIZATION_EXPIRED`, `INVALID_COMMAND`). |
+
+### Actions and facts
+`PlannedAction` gains `operation` (`CREATE`, `UPDATE`, `DELETE`), `resourceKey` (`<environment>/<name>`; the composite
+binding key for RBAC), `incarnationId` (null for a create, and null when the backend cannot prove continuity) and
+`dependsOn` (action ids). `actionType` keeps the Processor vocabulary and now includes `TOPIC_UPDATE`, whose payload is
+a patch: only the changed properties.
+
+`PlanFacts` is evidence, not a second plan:
+- `actionFacts[actionId] = {before, after}`, each a JSON object or null. `before` is null for a create and `after` is
+  null for a removal. For an update `after` is the effective state, unchanged properties included.
+- `usage[metric] = {scope, before, after, executionPeak}`. `before` is confirmed usage of the whole team in the scope,
+  across its repositories. `executionPeak` is `before` plus every positive allocation of the plan; removals are not
+  credited until confirmed.
+- `ownership{teamId, repositoryId, ownerTeamId}`, `principals[]`, `unchangedResources` (only what full-state policies need).
+- `complete` and `missing[]`: when a needed fact could not be resolved the plan says so. A missing fact is never an
+  empty state.
+
+`ActionResult` gains `actionId`, `status` (`SUCCEEDED`, `FAILED`, `UNKNOWN`, `SKIPPED`), `incarnationId` (the new one
+for a create) and `confirmedState` (JSON), so Governance can maintain exemptions from confirmed outcomes only.
+
+### State token, fencing and the version 2 digest
+- `stateToken` is opaque and compared for equality only. It covers everything a plan of the team depends on in the
+  environment, so an apply in another repository of the same team makes earlier plans stale.
+- `teamFencingToken` is the generation of the Governance team execution slot. A command with a token lower than one
+  already accepted for the team is answered with `PLAN_STALE(FENCED)`.
+- `Digests.planDigestV2(actions, manifestDigest, stateToken)` (`canonicalizationVersion = 2`) covers, per action, the
+  id, operation, resource type and key, incarnation, action type, exact payload and sorted dependencies, plus the
+  manifest digest and the state token. Plan id and timestamps are excluded.
+
+### Idempotency
+A version 2 command is de-duplicated by `commandId`: delivered again, it gets the events it got the first time (same
+`eventId`s) and nothing is dispatched to the Processor a second time.

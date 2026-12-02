@@ -1,30 +1,280 @@
 [
   {
-    "type": "record", "name": "PlanProposedPayload", "namespace": "com.itland.platform.avro",
+    "type": "record",
+    "name": "PlanProposedPayload",
+    "namespace": "com.itland.platform.avro",
     "fields": [
-      {"name": "actions", "type": {"type": "array", "items": "com.itland.platform.avro.PlannedAction"}, "default": []},
-      {"name": "manifestDigest", "type": "string"}
+      {
+        "name": "actions",
+        "type": {
+          "type": "array",
+          "items": "com.itland.platform.avro.PlannedAction"
+        },
+        "default": []
+      },
+      {
+        "name": "manifestDigest",
+        "type": "string"
+      },
+      {
+        "name": "canonicalizationVersion",
+        "type": "int",
+        "doc": "1: Digests.planDigest. 2: Digests.planDigestV2 (operation, identity, payload, dependencies, state token).",
+        "default": 1
+      },
+      {
+        "name": "stateToken",
+        "type": [
+          "null",
+          "string"
+        ],
+        "doc": "Opaque read-set token covering team aggregate, ownership and referenced principals. Compared for equality only.",
+        "default": null
+      },
+      {
+        "name": "facts",
+        "type": [
+          "null",
+          "com.itland.platform.avro.PlanFacts"
+        ],
+        "default": null
+      },
+      {
+        "name": "validUntil",
+        "type": [
+          "null",
+          {
+            "type": "long",
+            "logicalType": "timestamp-millis"
+          }
+        ],
+        "doc": "After this instant the backend refuses to execute the plan.",
+        "default": null
+      },
+      {
+        "name": "dryRun",
+        "type": "boolean",
+        "default": false
+      }
     ]
   },
   {
-    "type": "record", "name": "ManifestCompletedPayload", "namespace": "com.itland.platform.avro",
+    "type": "record",
+    "name": "ManifestCompletedPayload",
+    "namespace": "com.itland.platform.avro",
     "fields": [
-      {"name": "results", "type": {"type": "array", "items": "com.itland.platform.avro.ActionResult"}, "default": []}
+      {
+        "name": "results",
+        "type": {
+          "type": "array",
+          "items": "com.itland.platform.avro.ActionResult"
+        },
+        "default": []
+      },
+      {
+        "name": "executeCommandId",
+        "type": [
+          "null",
+          "string"
+        ],
+        "default": null
+      },
+      {
+        "name": "resultingStateToken",
+        "type": [
+          "null",
+          "string"
+        ],
+        "default": null
+      }
     ]
   },
   {
-    "type": "record", "name": "ManifestFailedPayload", "namespace": "com.itland.platform.avro",
+    "type": "record",
+    "name": "ManifestFailedPayload",
+    "namespace": "com.itland.platform.avro",
     "fields": [
-      {"name": "reasonCode", "type": "string"},
-      {"name": "message", "type": "string", "default": ""},
-      {"name": "results", "type": {"type": "array", "items": "com.itland.platform.avro.ActionResult"}, "default": []}
+      {
+        "name": "reasonCode",
+        "type": "string"
+      },
+      {
+        "name": "message",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "name": "results",
+        "type": {
+          "type": "array",
+          "items": "com.itland.platform.avro.ActionResult"
+        },
+        "default": []
+      },
+      {
+        "name": "executeCommandId",
+        "type": [
+          "null",
+          "string"
+        ],
+        "default": null
+      },
+      {
+        "name": "resultingStateToken",
+        "type": [
+          "null",
+          "string"
+        ],
+        "default": null
+      }
     ]
   },
   {
-    "type": "record", "name": "ManifestRejectedPayload", "namespace": "com.itland.platform.avro",
+    "type": "record",
+    "name": "ManifestRejectedPayload",
+    "namespace": "com.itland.platform.avro",
     "fields": [
-      {"name": "reasonCode", "type": "string"},
-      {"name": "message", "type": "string", "default": ""}
+      {
+        "name": "reasonCode",
+        "type": "string"
+      },
+      {
+        "name": "message",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  },
+  {
+    "type": "record",
+    "name": "PlanStalePayload",
+    "namespace": "com.itland.platform.avro",
+    "doc": "The execute command was refused before any action was dispatched; a new plan is needed.",
+    "fields": [
+      {
+        "name": "reasonCode",
+        "type": "string",
+        "doc": "STATE_CHANGED | PLAN_EXPIRED | FENCED"
+      },
+      {
+        "name": "message",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "name": "currentStateToken",
+        "type": [
+          "null",
+          "string"
+        ],
+        "default": null
+      }
+    ]
+  },
+  {
+    "type": "record",
+    "name": "ExecutionStartedPayload",
+    "namespace": "com.itland.platform.avro",
+    "doc": "The execute command was accepted exactly once and actions are being dispatched.",
+    "fields": [
+      {
+        "name": "executeCommandId",
+        "type": "string"
+      },
+      {
+        "name": "actionCount",
+        "type": "int",
+        "default": 0
+      }
+    ]
+  },
+  {
+    "type": "record",
+    "name": "ContextResultPayload",
+    "namespace": "com.itland.platform.avro",
+    "doc": "Answer to GET_CONTEXT.",
+    "fields": [
+      {
+        "name": "queryId",
+        "type": "string"
+      },
+      {
+        "name": "stateToken",
+        "type": [
+          "null",
+          "string"
+        ],
+        "default": null
+      },
+      {
+        "name": "facts",
+        "type": [
+          "null",
+          "com.itland.platform.avro.PlanFacts"
+        ],
+        "default": null
+      }
+    ]
+  },
+  {
+    "type": "record",
+    "name": "PlanStatusPayload",
+    "namespace": "com.itland.platform.avro",
+    "doc": "Answer to GET_PLAN_STATUS.",
+    "fields": [
+      {
+        "name": "status",
+        "type": "string",
+        "doc": "UNKNOWN_PLAN | PROPOSED | DISCARDED | EXPIRED | EXECUTING | COMPLETED | FAILED"
+      },
+      {
+        "name": "executeCommandId",
+        "type": [
+          "null",
+          "string"
+        ],
+        "doc": "The execute command the backend accepted for this plan, if any.",
+        "default": null
+      },
+      {
+        "name": "fresh",
+        "type": "boolean",
+        "doc": "True when the plan's state token still equals the backend's current one.",
+        "default": false
+      },
+      {
+        "name": "currentStateToken",
+        "type": [
+          "null",
+          "string"
+        ],
+        "default": null
+      },
+      {
+        "name": "results",
+        "type": {
+          "type": "array",
+          "items": "com.itland.platform.avro.ActionResult"
+        },
+        "default": []
+      }
+    ]
+  },
+  {
+    "type": "record",
+    "name": "TeamRegisteredPayload",
+    "namespace": "com.itland.platform.avro",
+    "doc": "Outcome of REGISTER_TEAM. Registering an existing team with the same metadata succeeds.",
+    "fields": [
+      {
+        "name": "success",
+        "type": "boolean"
+      },
+      {
+        "name": "message",
+        "type": "string",
+        "default": ""
+      }
     ]
   }
 ]

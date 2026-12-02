@@ -186,9 +186,8 @@ Exemple de catalogue statique `governance/naming/data.json` dans le bundle namin
       "version": 1,
       "resourceType": "TOPIC",
       "scope": "RESOURCE_CHANGE",
-      "legacyStrategy": "PRESERVE_ONLY",
-      "principalExceptionAllowed": true,
-      "legacyExemptionAllowed": true
+      "legacyComparisonStrategy": "PRESERVE_EXACT",
+      "acceptedGrantKinds": ["PRINCIPAL_EXCEPTION", "RESOURCE_LEGACY"]
     }
   }
 }
@@ -624,7 +623,7 @@ Exemple de contexte enrichi avec une seule exemption (les autres champs d'entré
       "propertyPath": "/name",
       "status": "ACTIVE",
       "revision": 4,
-      "entitlementBoundary": "legacy-orders"
+      "toleratedCondition": "legacy-orders"
     }
   ]
 }
@@ -636,11 +635,11 @@ La sélection SQL réduit le volume, mais ne constitue pas la décision. `action
 
 | Stratégie | Exemple | Comportement |
 |---|---|---|
-| `PRESERVE_ONLY` | Nom non conforme | Tolérer exactement la valeur historique autorisée |
-| `NON_INCREASING` | Limite supérieure de rétention | Tolérer une diminution ou stabilité de l'excès |
-| `NON_DECREASING` | Minimum de sécurité autorisé à être exempté | Tolérer une amélioration ou stabilité |
-| `SUBSET_ONLY` | Ensemble d'autorisations historiques | Permettre de retirer des privilèges, jamais de les étendre |
-| `NON_EXEMPTABLE` | Interdiction de sécurité absolue | Aucun bypass |
+| `PRESERVE_EXACT` | Nom non conforme | Tolérer exactement la valeur historique autorisée |
+| `MAXIMUM_BOUND` | Limite supérieure de rétention | Tolérer une diminution ou stabilité de l'excès |
+| `MINIMUM_BOUND` | Minimum de sécurité autorisé à être exempté | Tolérer une amélioration ou stabilité |
+| `PERMISSION_SUBSET` | Ensemble d'autorisations historiques | Permettre de retirer des privilèges, jamais de les étendre |
+| `NOT_EXEMPTABLE` | Interdiction de sécurité absolue | Aucun bypass |
 
 OPA compare le `before` confirmé, le `after` proposé et la borne d'entitlement historique. Pour une limite supérieure, l'excès proposé ne doit pas dépasser ni l'excès courant ni la borne encore autorisée. Si le contexte avant/après manque, ne pas appliquer l'exemption. Une nouvelle violation ou un `CREATE` non conforme ne bénéficie pas du grandfathering.
 
@@ -681,12 +680,16 @@ OPA produit des obligations structurées, pas des tâches humaines. Exemple de r
   "approvalRequirements": [
     {
       "requirementId": "PROD_TOPIC_DELETE",
-      "policyVersion": 1,
-      "candidateGroups": ["PLATFORM_ADMIN"],
+      "requirementVersion": 1,
+      "eligibleGroups": ["PLATFORM_ADMIN"],
       "quorum": 2,
-      "separationOfDuties": true,
-      "deadlineSeconds": 86400,
-      "targetDigest": "sha256:plan-example"
+      "requesterMayApprove": false,
+      "expiresAfterSeconds": 86400,
+      "target": {
+        "kind": "PLAN",
+        "manifestDigest": "sha256:manifest-example",
+        "planDigest": "sha256:plan-example"
+      }
     }
   ]
 }

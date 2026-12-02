@@ -1,36 +1,185 @@
 [
-  {"type": "enum", "name": "ManifestCommandType", "namespace": "com.itland.platform.avro",
-   "symbols": ["SUBMIT_MANIFEST", "AUTHORIZE_PLAN", "REJECT_PLAN"]},
-  {"type": "enum", "name": "ManifestEventType", "namespace": "com.itland.platform.avro",
-   "symbols": ["PLAN_PROPOSED", "MANIFEST_COMPLETED", "MANIFEST_FAILED", "MANIFEST_REJECTED"]},
   {
-    "type": "record", "name": "PolicyViolation", "namespace": "com.itland.platform.avro",
+    "type": "enum",
+    "name": "ManifestCommandType",
+    "namespace": "com.itland.platform.avro",
+    "symbols": [
+      "SUBMIT_MANIFEST",
+      "AUTHORIZE_PLAN",
+      "REJECT_PLAN",
+      "GET_CONTEXT",
+      "GET_PLAN_STATUS",
+      "REGISTER_TEAM",
+      "UNKNOWN"
+    ],
+    "doc": "UNKNOWN is the reader default: a consumer on an older schema resolves a newer symbol to it and must reject the command.",
+    "default": "UNKNOWN"
+  },
+  {
+    "type": "enum",
+    "name": "ManifestEventType",
+    "namespace": "com.itland.platform.avro",
+    "symbols": [
+      "PLAN_PROPOSED",
+      "MANIFEST_COMPLETED",
+      "MANIFEST_FAILED",
+      "MANIFEST_REJECTED",
+      "PLAN_STALE",
+      "EXECUTION_STARTED",
+      "CONTEXT_RESULT",
+      "PLAN_STATUS",
+      "TEAM_REGISTERED",
+      "UNKNOWN"
+    ],
+    "doc": "UNKNOWN is the reader default: a consumer on an older schema resolves a newer symbol to it and must quarantine the event.",
+    "default": "UNKNOWN"
+  },
+  {
+    "type": "record",
+    "name": "PolicyViolation",
+    "namespace": "com.itland.platform.avro",
     "fields": [
-      {"name": "policyId", "type": "string"},
-      {"name": "severity", "type": "string", "doc": "HARD_DENY | DENY | REQUIRE_APPROVAL"},
-      {"name": "message", "type": "string"},
-      {"name": "resourceType", "type": "string", "default": ""},
-      {"name": "resourceName", "type": "string", "default": ""}
+      {
+        "name": "policyId",
+        "type": "string"
+      },
+      {
+        "name": "severity",
+        "type": "string",
+        "doc": "HARD_DENY | DENY | REQUIRE_APPROVAL"
+      },
+      {
+        "name": "message",
+        "type": "string"
+      },
+      {
+        "name": "resourceType",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "name": "resourceName",
+        "type": "string",
+        "default": ""
+      }
     ]
   },
   {
-    "type": "record", "name": "PlannedAction", "namespace": "com.itland.platform.avro",
-    "doc": "One immutable step of a proposed plan. actionType uses the Processor Action.type vocabulary.",
+    "type": "record",
+    "name": "PlannedAction",
+    "namespace": "com.itland.platform.avro",
+    "doc": "One immutable step of a proposed execution plan, dispatched unchanged to the Processor once authorized. actionType keeps the Processor Action.type vocabulary; operation is the generic verb policies read.",
     "fields": [
-      {"name": "actionId", "type": "string"},
-      {"name": "resourceType", "type": "string", "doc": "TOPIC | IDENTITY_POOL | RBAC"},
-      {"name": "resourceName", "type": "string"},
-      {"name": "actionType", "type": "string"},
-      {"name": "payload", "type": {"type": "map", "values": "string"}, "default": {}}
+      {
+        "name": "actionId",
+        "type": "string"
+      },
+      {
+        "name": "resourceType",
+        "type": "string",
+        "doc": "TOPIC | IDENTITY_POOL | RBAC"
+      },
+      {
+        "name": "resourceName",
+        "type": "string"
+      },
+      {
+        "name": "actionType",
+        "type": "string"
+      },
+      {
+        "name": "payload",
+        "type": {
+          "type": "map",
+          "values": "string"
+        },
+        "default": {}
+      },
+      {
+        "name": "operation",
+        "type": "string",
+        "doc": "CREATE | UPDATE | DELETE. Empty only on records written before contract version 2.",
+        "default": ""
+      },
+      {
+        "name": "resourceKey",
+        "type": "string",
+        "doc": "Canonical scoped identity, e.g. <environment>/<name>; for RBAC the composite binding key.",
+        "default": ""
+      },
+      {
+        "name": "incarnationId",
+        "type": [
+          "null",
+          "string"
+        ],
+        "doc": "Backend-observed lifetime of an existing resource. Null for CREATE, and null when continuity cannot be proven (a legacy exemption then never applies).",
+        "default": null
+      },
+      {
+        "name": "dependsOn",
+        "type": {
+          "type": "array",
+          "items": "string"
+        },
+        "doc": "actionIds that must succeed before this action is dispatched.",
+        "default": []
+      }
     ]
   },
   {
-    "type": "record", "name": "ActionResult", "namespace": "com.itland.platform.avro",
+    "type": "record",
+    "name": "ActionResult",
+    "namespace": "com.itland.platform.avro",
     "fields": [
-      {"name": "resourceType", "type": "string"},
-      {"name": "resourceName", "type": "string"},
-      {"name": "success", "type": "boolean"},
-      {"name": "message", "type": "string", "default": ""}
-    ]
+      {
+        "name": "resourceType",
+        "type": "string"
+      },
+      {
+        "name": "resourceName",
+        "type": "string"
+      },
+      {
+        "name": "success",
+        "type": "boolean"
+      },
+      {
+        "name": "message",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "name": "actionId",
+        "type": "string",
+        "doc": "The PlannedAction.actionId this result belongs to.",
+        "default": ""
+      },
+      {
+        "name": "status",
+        "type": "string",
+        "doc": "SUCCEEDED | FAILED | UNKNOWN | SKIPPED. Empty on records written before contract version 2 (then read success).",
+        "default": ""
+      },
+      {
+        "name": "incarnationId",
+        "type": [
+          "null",
+          "string"
+        ],
+        "doc": "Incarnation after the action, including the one newly assigned by a CREATE.",
+        "default": null
+      },
+      {
+        "name": "confirmedState",
+        "type": [
+          "null",
+          "string"
+        ],
+        "doc": "JSON object with the confirmed resulting properties needed for exemption maintenance; null when unknown or removed.",
+        "default": null
+      }
+    ],
+    "doc": "Confirmed outcome of one action. Correlate by actionId; resourceType/resourceName remain for older readers."
   }
 ]

@@ -1,7 +1,7 @@
 # Libre Service — Governance Data Model and Implementation Specification
 
-**Version:** 1.0  
-**Date:** 2026-11-26  
+**Version:** 1.1  
+**Date:** 2026-12-01  
 **Status:** Proposed implementation baseline, consolidated from the architecture discussion  
 **Audience:** Engineers implementing the Governance service, OPA policies, Flowable integration, and Orchestrator contracts
 
@@ -9,7 +9,7 @@
 
 This document specifies what Governance owns, what it persists, how its records relate, and how those records change during a request. It is intended to be directly usable when creating Java domain models, PostgreSQL migrations, REST DTOs, Kafka schemas, and integration tests.
 
-The design preserves your existing resource-state architecture. **Governance stores permissions, requests, decisions, and approval evidence. The Orchestrator remains the authority for resource state and diffs.**
+The design preserves your existing resource-state architecture. **Governance stores permissions, requests, decisions, and approval evidence. The Orchestrator remains the authority for resource state, internal diff calculation, and generation of executable resource actions.**
 
 No application source repository was supplied for this document. Table names, DTOs, additional message discriminators, and SQL examples below are proposed contracts, not descriptions of inspected implementation code. Existing Avro schemas and application conventions must be checked before implementation.
 
@@ -56,7 +56,7 @@ No application source repository was supplied for this document. Table names, DT
 |---|---|
 | Clients submit complete repository manifests through Governance REST APIs | Persist each submission as a request with an immutable input artifact and an asynchronous status |
 | A team can own several repositories | Team quotas span repositories; a repository manifest replaces only its own defined ownership scope |
-| Orchestrator calculates diffs and maintains resource state | Governance receives factual snapshots; it does not maintain resource inventory tables |
+| Orchestrator calculates the diff internally, generates the executable action plan, and maintains resource state | Governance receives the immutable plan and bounded factual context; it never builds or edits actions and does not maintain resource inventory tables |
 | Governance and Orchestrator communicate through `requests.manifest` and `response.manifest` | Plan, execution, and recovery exchanges use typed messages on these same topics |
 | Processor executes resource actions through its existing request/response topics | Governance does not produce processor actions directly |
 | OPA is the decision engine and runs as a sidecar | Policy evaluation is a local HTTP integration, separate from database/workflow state |
@@ -73,7 +73,7 @@ No application source repository was supplied for this document. Table names, DT
 These are concrete implementation choices, not previously inspected code facts:
 
 - PostgreSQL contains application tables in `governance` and engine-owned tables in a separately managed Flowable schema.
-- Governance initially obtains resource and ownership context through the Orchestrator response. It does not subscribe to and materialize the full compacted resource topics.
+- Governance initially obtains the executable action plan and its resource and ownership context through the Orchestrator response. It does not subscribe to and materialize the full compacted resource topics.
 - Manifest admission is followed by authoritative plan evaluation. Admission never authorizes execution.
 - Each final evaluation may use two OPA calls: raw finding detection, then final evaluation with selected exceptions and approval evidence.
 - Apply operations are serialized per team for the initial quota-consistency model.
@@ -167,10 +167,14 @@ Use an opaque `state_token` or a versioned read-set covering all facts relevant 
 | Policy parameter | Dynamic value, such as allowed prefixes | Governance configuration |
 | Bundle | Deployable package of policies and optional static data | Artifactory and OPA |
 | Policy release | Tested set of all required bundle revisions | Immutable release metadata |
-| Finding | One policy result for a resource/property or aggregate | `policy_finding` |
+| Finding | One policy result for an action, resource/property, or aggregate | `policy_finding` |
 | Violation | Finding that would block unless an eligible exception applies | Finding with denial effect |
 | Ordinary exception | Explicitly granted deviation for a principal/team and scope | `policy_exception` |
 | Resource exemption | Permission to preserve a specific existing noncompliant condition | `resource_exemption` and `resource_exemption_rule` |
+| Diff | Internal comparison of confirmed and desired state | Not a separate Governance artifact |
+| Execution action | Concrete CREATE, UPDATE or DELETE operation with parameters and dependencies | Orchestrator plan; immutable request evidence in Governance |
+| Execution plan | Exact set of executable actions, identities, dependencies and preconditions | Orchestrator; `request_plan` and its immutable artifact in Governance |
+| Plan context | Factual ownership, before/effective-after values, usage and read-set | Request-specific immutable evidence |
 | Approval requirement | Human authorization obligation returned by policy | Evaluation/case snapshot |
 | Approval evidence | Authenticated decisions satisfying an exact requirement set | `approval_action` and the completed case's evidence artifact |
 | Execution authorization | Governance's decision to issue an execution command for one exact plan | `execution_authorization` |
@@ -427,11 +431,11 @@ OPA can load multiple bundles and update them while running. Distribution is eve
 
 Once inserted, a release row is immutable. A new bundle combination creates a new release. The manifest is an authenticated copy/reference of deployment metadata; Rego remains in the published artifacts.
 
-Example bundle entry, repeated for all six:
+Example bundle entry, repeated for all six. The manifest keys are the short bundle names used in the OPA configuration (`core`, `manifests`, `naming`, `quotas`, `resources`, `changes`), because those are the keys OPA reports in `provenance.bundles`:
 
 ```json
 {
-  "governance-naming": {
+  "naming": {
     "revision": "naming-commit-example",
     "root": "governance/naming",
     "artifactRef": "approved-artifactory-reference",
@@ -478,12 +482,12 @@ An illustrative catalog record is:
   "stages": ["ACTION_PLAN"],
   "evaluationScope": "RESOURCE",
   "requiredContext": ["resourceIdentity", "operation", "before", "after", "authorizedPrefixes"],
-  "acceptedGrantKinds": ["RESOURCE_LEGACY"],
+  "acceptedGrantKinds": ["PRINCIPAL_EXCEPTION", "RESOURCE_LEGACY"],
   "legacyComparisonStrategy": "PRESERVE_EXACT"
 }
 ```
 
-The authoritative executable behavior remains Rego. Generate or validate catalog metadata against the policy release so an independently edited catalog cannot disagree with the rules.
+`acceptedGrantKinds` is the superset for the policy; the rule narrows it per operation (a `CREATE` never accepts `RESOURCE_LEGACY`). The authoritative executable behavior remains Rego. Generate or validate catalog metadata against the policy release so an independently edited catalog cannot disagree with the rules.
 
 ---
 
@@ -720,19 +724,20 @@ Map `PLAN_STALE` to `STALE`; expired backend validity maps to `EXPIRED`. A repla
 
 Updating a plan's actions under the same digest is forbidden. Replanning creates a new row. Historical approvals and decisions continue referencing the old row.
 
-### 8.4 Plan/context content
+### 8.4 Execution plan and factual context
 
-The retained plan artifact must contain enough information for all required policies:
+The diff is an internal Orchestrator algorithm, not the object exchanged with Governance. Its output is an immutable **execution plan**: the operations necessary to reconcile the current state with the complete desired-state manifest. `PLAN_PROPOSED` contains two separate parts:
 
-- Immutable plan and request identities, manifest digest, and execution digest.
-- Resource identities and current ownership, including incarnation where exemptions are relevant.
-- Before/after values for changed resources; values needed for relevant unchanged-resource policies.
-- Actual action/operation types and dependency/execution ordering information.
-- Team-wide confirmed and projected usage, plus execution peak information if intermediate usage can exceed final usage.
-- Factual team/repository/principal context and completeness indicators.
-- Snapshot time and state token/read-set, including pending work if that affects usage.
+| Part | Required content | Purpose |
+|---|---|---|
+| Executable actions (`actions[]`) | Stable `actionId` within the plan, `operation` (`CREATE`, `UPDATE`, `DELETE`), typed resource identity, exact operation payload, dependencies (`dependsOn`), execution order/preconditions where applicable | The same semantic actions later dispatched to Processor |
+| Factual context (`facts`) | Ownership, referenced principals, incarnation, confirmed `before` and effective projected `after` by action ID (`actionFacts`), team-wide confirmed/projected usage and safe execution peak, relevant unchanged resources, completeness and state token | Evidence for OPA; not an alternative action representation |
 
-Do not assume an action list with only new values is sufficient. Do not assume `changes=[]` proves global governance compliance.
+An UPDATE payload may be a patch, not a complete resource. The Orchestrator must supply the effective after-state including unchanged properties required by policy. CREATE has no prior incarnation and `before: null`; DELETE has `after: null`. Null has explicit operation-specific meaning and is not a substitute for missing facts. An unchanged resource has no action, but may appear in the factual context for full-state or dependency policies. Multiple actions for one resource must be disambiguated by action ID and evaluated with the correct dependency-aware pre/postconditions. Unknown operations, duplicate action IDs, dangling dependencies or missing required facts are contract errors.
+
+Orchestrator produces and retains the exact plan, including dependencies and the relevant state token. Governance persists an immutable request artifact containing the plan and context, evaluates the entire plan, and either authorizes it unchanged, holds it for approval, or rejects it. It never removes blocked actions, alters parameters, generates replacement actions or recalculates the diff. A corrected submission or stale plan requires a new Orchestrator plan attempt and policy evaluation.
+
+An empty action list is a valid no-op plan, not proof that full-state policies pass. If all required checks pass, complete the no-op without dispatching resource actions (use the existing request/result contract).
 
 ### 8.5 Request lifecycle
 
@@ -821,7 +826,8 @@ A separate `governance_decision` table is unnecessary initially: the finalized `
 | `subject_key` | text | Canonical subject identity; non-null |
 | `resource_type`, `resource_key`, `incarnation_id` | nullable text | Resource-specific fields |
 | `property_path` | nullable text | JSON Pointer |
-| `operation` | nullable text | `CREATE`, `UPDATE`, `DELETE`, `UNCHANGED` as applicable |
+| `operation` | nullable text | `CREATE`, `UPDATE`, `DELETE`; `UNCHANGED` only for a state-level finding, never an executable action |
+| `action_id` | nullable text | Exact action ID within the referenced plan attempt; null for manifest, aggregate or unchanged-state findings |
 | `effect` | text | `DENY`, `REQUIRE_APPROVAL`, `WARN` |
 | `disposition` | text | `BLOCKING`, `EXEMPTED`, `APPROVAL_PENDING`, `APPROVAL_SATISFIED`, `WARNING` |
 | `policy_exception_id` | nullable UUID FK | Applied ordinary exception |
@@ -835,7 +841,7 @@ Unique `(evaluation_id, finding_key)`. Choose one deterministically sufficient e
 
 An `EXEMPTED` finding must have exactly one exception reference and its revision. A warning needs none. A requirement satisfied by approval references its approval evidence, not an exception grant.
 
-The finding identity should include policy semantics, constraint, stage, subject identity/incarnation, property, and operation where relevant. Do not use user-facing message text as identity.
+The finding identity should include policy semantics, constraint, stage, subject identity/incarnation, property, operation and action ID where relevant. Exemption matching remains based on the resource incarnation and specific policy/constraint/property, not on the transient action ID. Do not use user-facing message text as identity.
 
 ### 9.4 Aggregation contract
 
@@ -1141,11 +1147,16 @@ The following is an abbreviated shape, not a complete executable sample:
     "principal": {
       "issuer": "enterprise-idp",
       "subject": "workflow-service-subject",
-      "authorizedTeamIds": ["team-A"]
+      "authorizedTeamIds": [
+        "team-A"
+      ]
     },
     "configuration": {
       "teamRevision": 7,
-      "authorizedPrefixes": ["orders.", "payments."],
+      "authorizedPrefixes": [
+        "orders.",
+        "payments."
+      ],
       "quotas": {
         "TOPIC_PARTITIONS": {
           "scope": "TEAM_ALL_MANAGED_RESOURCES",
@@ -1156,11 +1167,57 @@ The following is an abbreviated shape, not a complete executable sample:
     },
     "facts": {
       "complete": true,
-      "stateToken": {"opaque": "backend-token-example"},
-      "ownership": {},
-      "principals": [],
+      "stateToken": {
+        "opaque": "backend-token-example"
+      },
+      "ownership": {
+        "teamId": "team-A",
+        "repositoryId": "repo-orders",
+        "ownerTeamId": "team-A"
+      },
+      "principals": [
+        {
+          "principalId": "sa-123",
+          "type": "SERVICE_ACCOUNT",
+          "ownerTeamId": "team-A"
+        }
+      ],
+      "actionFacts": {
+        "action-001": {
+          "before": {
+            "name": "legacy-orders",
+            "partitions": 6,
+            "configuration": {
+              "retention.ms": 604800000
+            }
+          },
+          "after": {
+            "name": "legacy-orders",
+            "partitions": 6,
+            "configuration": {
+              "retention.ms": 259200000
+            }
+          }
+        },
+        "action-002": {
+          "before": null,
+          "after": {
+            "name": "orders.events",
+            "partitions": 12
+          }
+        },
+        "action-003": {
+          "before": {
+            "role": "DeveloperRead",
+            "principalId": "sa-123",
+            "resourcePattern": "orders.old"
+          },
+          "after": null
+        }
+      },
       "usage": {
         "TOPIC_PARTITIONS": {
+          "scope": "TEAM_ALL_MANAGED_RESOURCES",
           "before": 120,
           "after": 132,
           "executionPeak": 132
@@ -1170,7 +1227,47 @@ The following is an abbreviated shape, not a complete executable sample:
     "plan": {
       "id": "backend-plan-example",
       "digest": "sha256:plan-example",
-      "changes": []
+      "actions": [
+        {
+          "actionId": "action-001",
+          "operation": "UPDATE",
+          "resource": {
+            "type": "TOPIC",
+            "key": "lkc-123/legacy-orders",
+            "incarnationId": "existing-incarnation"
+          },
+          "payload": {
+            "configuration": {
+              "retention.ms": 259200000
+            }
+          },
+          "dependsOn": []
+        },
+        {
+          "actionId": "action-002",
+          "operation": "CREATE",
+          "resource": {
+            "type": "TOPIC",
+            "key": "lkc-123/orders.events"
+          },
+          "payload": {
+            "name": "orders.events",
+            "partitions": 12
+          },
+          "dependsOn": []
+        },
+        {
+          "actionId": "action-003",
+          "operation": "DELETE",
+          "resource": {
+            "type": "RBAC",
+            "key": "lkc-123/rbac-001",
+            "incarnationId": "binding-incarnation"
+          },
+          "payload": {},
+          "dependsOn": []
+        }
+      ]
     },
     "manifest": {},
     "exceptions": [],
@@ -1180,7 +1277,7 @@ The following is an abbreviated shape, not a complete executable sample:
 }
 ```
 
-Empty objects/arrays above abbreviate required content; they are not an instruction to omit facts. Stage 1 supplies the full manifest and admission context. Stage 2 supplies the plan and all relevant factual scope.
+Empty objects/arrays above abbreviate required content; they are not an instruction to omit facts. Stage 1 supplies the full manifest and admission context. Stage 2 supplies `input.plan.actions` and `input.facts.actionFacts` keyed by action ID, plus all relevant factual scope. Governance maps the Kafka response to this normalized OPA input without changing the executable actions. Policies use the operation payload and effective after-state, not an independently calculated diff.
 
 Governance constructs identity, parameters, usage facts, exemption grants, and approval evidence. Clients supply desired configuration only. OPA does not own these external business facts. [S3]
 
@@ -1193,20 +1290,31 @@ Return an object with coverage information, not a bare array:
   "result": {
     "contractVersion": 1,
     "evaluationComplete": true,
-    "evaluatedPolicyGroups": ["core", "manifests", "naming", "quotas", "resources", "changes"],
+    "evaluatedPolicyGroups": [
+      "core",
+      "manifests",
+      "naming",
+      "quotas",
+      "resources",
+      "changes"
+    ],
     "findings": [
       {
-        "findingKey": "stable-finding-key",
+        "findingKey": "TOPIC_NAMING:action-001:lkc-123/legacy-orders",
         "policyId": "TOPIC_NAMING",
         "policySemanticsVersion": "1",
         "constraintKey": "AUTHORIZED_PREFIX",
         "effect": "DENY",
-        "grantKindsAccepted": ["RESOURCE_LEGACY"],
+        "grantKindsAccepted": [
+          "PRINCIPAL_EXCEPTION",
+          "RESOURCE_LEGACY"
+        ],
         "resourceType": "TOPIC",
-        "resourceKey": "canonical-resource-key",
+        "resourceKey": "lkc-123/legacy-orders",
         "incarnationId": "existing-incarnation",
         "propertyPath": "/name",
-        "operation": "UPDATE"
+        "operation": "UPDATE",
+        "actionId": "action-001"
       }
     ],
     "approvalRequirements": [],
@@ -1230,7 +1338,7 @@ Persist the raw response artifact, including the actual provenance map. Validate
     "blockingFindings": [],
     "exemptedFindings": [
       {
-        "findingKey": "stable-finding-key",
+        "findingKey": "TOPIC_NAMING:action-001:lkc-123/legacy-orders",
         "grantKind": "RESOURCE_LEGACY",
         "grantId": "exemption-rule-uuid",
         "grantRevision": 4
@@ -1245,7 +1353,7 @@ Persist the raw response artifact, including the actual provenance map. Validate
 
 The second call receives the same base context plus the selected grants and trusted approval evidence. Its Rego implementation reevaluates the applicable rules. It does not authorize from a caller-supplied list of alleged violations.
 
-The example abbreviates finding details. In the implementation, return complete final findings or join their stable keys to the retained detailed evidence from the same coherent evaluation. An unknown final key, missing finding detail, or newly discovered grant-dependent finding must trigger resolution/retry or a technical error; it must never disappear from persistence or aggregation.
+The example assumes the RBAC deletion does not require approval under the selected release and that the exact naming exemption is supplied in the final input. The example abbreviates finding details. In the implementation, return complete final findings or join their stable keys to the retained detailed evidence from the same coherent evaluation. An unknown final key, missing finding detail, or newly discovered grant-dependent finding must trigger resolution/retry or a technical error; it must never disappear from persistence or aggregation.
 
 The contract may additionally carry `proposedExemptionUpdates`, retained in the final-result artifact. They are conditional maintenance instructions for confirmed outcomes, never permission to modify exemptions merely because the policy evaluation allowed a plan.
 
@@ -1411,8 +1519,8 @@ The following are required logical capabilities. Map them to compatible Avro rec
 
 | Logical operation | Suggested existing/new discriminator | Meaning |
 |---|---|---|
-| Plan a manifest | `SUBMIT_MANIFEST` | Calculate and return a plan; **do not execute** |
-| Return a proposed plan | `PLAN_PROPOSED` | Immutable changes plus factual context |
+| Plan a manifest | `SUBMIT_MANIFEST` | Calculate the diff internally, generate and return executable actions; **do not execute** |
+| Return a proposed plan | `PLAN_PROPOSED` | Immutable executable actions plus separate factual context |
 | Execute an exact plan | `AUTHORIZE_PLAN` or existing equivalent | Generic execute command with digest/preconditions |
 | Discard a pending plan | `REJECT_PLAN` or existing equivalent | No execution; close/discard pending work |
 | Obtain factual context | `GET_CONTEXT` / `CONTEXT_RESULT` | Ownership/identity/context when needed before planning |
@@ -1452,46 +1560,114 @@ Partition alignment does not make independent Kafka Streams subtopologies share 
 
 ```json
 {
-  "planId": "opaque-backend-plan-id",
+  "planId": "backend-plan-example",
   "manifestDigest": "sha256:manifest-example",
   "planDigest": "sha256:plan-example",
   "canonicalizationVersion": 1,
-  "stateToken": {"opaque": "backend-state-token"},
-  "factsComplete": true,
-  "changes": [
+  "stateToken": {
+    "opaque": "backend-token-example"
+  },
+  "actions": [
     {
+      "actionId": "action-001",
       "operation": "UPDATE",
       "resource": {
         "type": "TOPIC",
-        "key": "canonical-scoped-resource-key",
+        "key": "lkc-123/legacy-orders",
         "incarnationId": "existing-incarnation"
       },
-      "ownerTeamId": "team-A",
-      "ownerRepositoryId": "repo-orders",
-      "before": {
-        "name": "legacy-orders",
-        "partitions": 6,
-        "configuration": {"retention.ms": 2592000000}
+      "payload": {
+        "configuration": {
+          "retention.ms": 259200000
+        }
       },
-      "after": {
-        "name": "legacy-orders",
-        "partitions": 6,
-        "configuration": {"retention.ms": 1728000000}
-      }
+      "dependsOn": []
+    },
+    {
+      "actionId": "action-002",
+      "operation": "CREATE",
+      "resource": {
+        "type": "TOPIC",
+        "key": "lkc-123/orders.events"
+      },
+      "payload": {
+        "name": "orders.events",
+        "partitions": 12
+      },
+      "dependsOn": []
+    },
+    {
+      "actionId": "action-003",
+      "operation": "DELETE",
+      "resource": {
+        "type": "RBAC",
+        "key": "lkc-123/rbac-001",
+        "incarnationId": "binding-incarnation"
+      },
+      "payload": {},
+      "dependsOn": []
     }
   ],
-  "usage": {
-    "TOPIC_PARTITIONS": {
-      "scope": "TEAM_ALL_MANAGED_RESOURCES",
-      "before": 120,
-      "after": 120,
-      "executionPeak": 120
+  "facts": {
+    "complete": true,
+    "ownership": {
+      "teamId": "team-A",
+      "repositoryId": "repo-orders",
+      "ownerTeamId": "team-A"
+    },
+    "principals": [
+      {
+        "principalId": "sa-123",
+        "type": "SERVICE_ACCOUNT",
+        "ownerTeamId": "team-A"
+      }
+    ],
+    "actionFacts": {
+      "action-001": {
+        "before": {
+          "name": "legacy-orders",
+          "partitions": 6,
+          "configuration": {
+            "retention.ms": 604800000
+          }
+        },
+        "after": {
+          "name": "legacy-orders",
+          "partitions": 6,
+          "configuration": {
+            "retention.ms": 259200000
+          }
+        }
+      },
+      "action-002": {
+        "before": null,
+        "after": {
+          "name": "orders.events",
+          "partitions": 12
+        }
+      },
+      "action-003": {
+        "before": {
+          "role": "DeveloperRead",
+          "principalId": "sa-123",
+          "resourcePattern": "orders.old"
+        },
+        "after": null
+      }
+    },
+    "usage": {
+      "TOPIC_PARTITIONS": {
+        "scope": "TEAM_ALL_MANAGED_RESOURCES",
+        "before": 120,
+        "after": 132,
+        "executionPeak": 132
+      }
     }
-  },
-  "ownershipContext": {},
-  "principalContext": []
+  }
 }
 ```
+
+The outer Kafka envelope carries request/team/repository correlation. `actions` is the exact proposed execution plan; `facts` is its separate evidence. Normalize `planId`/`planDigest`/`actions` into `input.plan.id`/`digest`/`actions` and move `stateToken` into `input.facts` for OPA. The sample uses generic logical operations and illustrative typed payloads; reuse the actual Processor action schemas, including provider-specific operation names and required parameters. `DELETE` payload is empty only where the existing delete contract needs no further arguments. The backend must supply any required dependency graph and confirmed before/effective-after facts.
 
 The quota **limit**, prefixes, exceptions, and approval requirements are absent because they are governance data. The Orchestrator supplies quantities and resource facts.
 
@@ -1512,7 +1688,7 @@ The digest contract must cover all execution-affecting content: resource identit
 
 `authorizationReference` is for correlation/audit. Orchestrator need not fetch a Governance row or evaluate a policy. Only the authenticated Governance producer may issue execution commands through this channel.
 
-If the plan is stale, reject before sending processor actions. If a duplicate command arrives, return the existing command outcome. If execution is already running, report that state rather than dispatch again.
+On acceptance, dispatch the exact persisted action set with its original IDs, parameters and dependency semantics. Do not regenerate or filter the actions. If the plan is stale, reject before sending processor actions. If a duplicate command arrives, return the existing command outcome. If execution is already running, report that state rather than dispatch again.
 
 ### 14.5 Quotas during execution
 
@@ -1529,7 +1705,7 @@ Team serialization protects requests passing through this platform. It does not 
 
 ### 14.6 Final outcome requirements
 
-The response must identify the request, plan, execution command, resulting state token, and confirmed outcome. For partial failure it must distinguish succeeded, failed, and unknown resource actions.
+The response must identify the request, plan, execution command, resulting state token, and confirmed outcome. Each reported action outcome references the original `actionId` and resource incarnation (including newly assigned incarnation for CREATE) and supplies confirmed resulting facts needed for exemption maintenance. For partial failure it must distinguish succeeded, failed, and unknown resource actions.
 
 Governance uses this evidence to update its request, release the team slot when safe, and tighten/retire affected exemptions. It does not recompute or persist a second live aggregate resource state.
 
@@ -1552,8 +1728,10 @@ sequenceDiagram
     G->>P: Admission context and selected grants
     P-->>G: Admission decision
     G->>D: Acquire team slot and persist planning outbox
-    G->>O: requests.manifest - Plan
-    O-->>G: response.manifest - Plan and facts
+    G->>O: requests.manifest - SUBMIT_MANIFEST
+    O->>O: Calculate diff internally
+    O->>O: Generate and persist executable actions and dependencies
+    O-->>G: response.manifest - PLAN_PROPOSED with actions and facts
     G->>D: Inbox, immutable plan, evaluation work
     G->>P: Detect applicable findings
     P-->>G: Findings and requirements
@@ -1562,7 +1740,7 @@ sequenceDiagram
     P-->>G: Final decision
     alt Allowed
         G->>D: Decision, authorization, execution outbox
-        G->>O: requests.manifest - Execute exact plan
+        G->>O: requests.manifest - AUTHORIZE_PLAN for exact actions
         O-->>G: response.manifest - Confirmed outcome
         G->>D: Request outcome and exemption reconciliation
     else Approval needed
@@ -1893,11 +2071,11 @@ For each policy, Rego determines findings, exemption eligibility, progressive-co
 
 ### Phase 1 — Freeze identities and factual contracts
 
-**Build:** domain vocabulary; canonical resource identity/incarnation; manifest and plan digest contract; factual context DTOs; state-token semantics; Avro compatibility plan.
+**Build:** domain vocabulary; canonical resource identity/incarnation; manifest and execution-plan digest contract; executable action and factual context DTOs; state-token semantics; Avro compatibility plan.
 
 **Verify:** the existing repository aggregate distinguishes desired and confirmed state; plan lookup works across actual Kafka Streams subtopologies; the backend can reject stale execution before publishing actions.
 
-**Done when:** a complete manifest can produce an immutable plan and complete factual context, with no execution until a separate generic command.
+**Done when:** a complete manifest can produce an immutable executable action plan and complete factual context, with no execution until a separate generic command.
 
 ### Phase 2 — Durable REST request and Kafka handoff
 
@@ -1975,6 +2153,10 @@ For each policy, Rego determines findings, exemption eligibility, progressive-co
 | A22 | Large evaluation has more findings than page/batch limit | All required coverage retained; no silent truncation |
 | A23 | Team metadata registration succeeds but local activation retries | Profile eventually activates idempotently |
 | A24 | Dry run reaches an allowed final decision | Report produced; no execution authorization/outbox command |
+| A25 | UPDATE action contains only a patch | OPA evaluates effective after-state supplied by Orchestrator; missing required facts fail closed |
+| A26 | One action in a multi-action plan is denied | Entire plan not authorized; no action filtering or partial dispatch by Governance |
+| A27 | Authorized action payload or dependency differs at dispatch | Digest/precondition check rejects execution; replan and reevaluate |
+| A28 | Empty executable plan with required full-state checks | No-op only after all required checks; no Processor action |
 
 Use real PostgreSQL, OPA, and Flowable integration tests for these boundary cases, and Kafka integration tests for handoff/replay. Mock-only tests are insufficient for transaction and engine recovery behavior.
 
@@ -1982,7 +2164,7 @@ Use real PostgreSQL, OPA, and Flowable integration tests for these boundary case
 
 ## 19. Worked runtime example
 
-Assume Team A has prefixes `orders.` and `payments.`, a quota of 450 partitions, and current confirmed usage of 120. A complete repository manifest preserves `legacy-orders` and adds `orders.events` with 12 partitions. The old topic has a registered naming exemption; the new one complies.
+Assume Team A has prefixes `orders.` and `payments.`, a quota of 450 partitions, and current confirmed usage of 120. A complete repository manifest preserves the name of `legacy-orders`, updates its compliant retention from seven to three days, adds `orders.events` with 12 partitions, and removes one RBAC binding. Orchestrator generates UPDATE, CREATE and DELETE actions respectively. The old topic has a registered naming exemption; the new one complies.
 
 ### Records created or read
 
@@ -1992,10 +2174,10 @@ Assume Team A has prefixes `orders.` and `payments.`, a quota of 450 partitions,
 | Admission | Evaluation E1, relevant context artifact | Admission passes or defers change-sensitive checks explicitly |
 | Planning | Team slot, outbox C1 | Ask backend for plan without executing |
 | Plan response | Inbox I1, plan P1, plan artifact A2, work W2 | Snapshot records usage 120 to 132 |
-| Detection | Evaluation E2, detector artifact A3 | Finds eligible legacy naming violation |
+| Detection | Evaluation E2, detector artifact A3 | Finds eligible legacy naming violation on the UPDATE action |
 | Exemption selection | Existing resource exemption/rule read | Only matching naming grant selected |
 | Final evaluation | Final input/result artifacts, finding F1 | `ALLOW`; F1 is `EXEMPTED` with grant ID/revision |
-| Authorization | Authorization X1, outbox C2, audit | Exact P1/digest/state token authorized |
+| Authorization | Authorization X1, outbox C2, audit | Exact P1 action IDs, digest and state token authorized |
 | Execution result | Inbox I2, execution evidence A6 | Backend confirms 132 partitions and success |
 | Completion | R1 projection, X1, slot | Request completed, team slot released |
 

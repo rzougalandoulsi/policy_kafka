@@ -1,0 +1,180 @@
+{
+  "contractVersion": 3,
+  "evaluation": {
+    "id": "evaluation-uuid",
+    "stage": "ACTION_PLAN",
+    "phase": "FINAL",
+    "time": "2026-11-26T15:00:00Z",
+    "expectedPolicyRelease": "rel-example"
+  },
+  "request": {
+    "id": "request-uuid",
+    "mode": "APPLY",
+    "kind": "MANIFEST_SUBMISSION",
+    "teamId": "team-a",
+    "repositoryId": "repo-orders",
+    "environmentId": "development",
+    "manifestDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "principal": {
+    "issuer": "enterprise-idp",
+    "subject": "workflow-service-subject",
+    "authorizedTeamIds": [
+      "team-a"
+    ]
+  },
+  "configuration": {
+    "teamRevision": 7,
+    "teamStatus": "ACTIVE",
+    "authorizedPrefixes": [
+      {
+        "prefix": "orders.",
+        "resourceType": "TOPIC",
+        "scopeKey": "GLOBAL"
+      },
+      {
+        "prefix": "payments.",
+        "resourceType": "TOPIC",
+        "scopeKey": "GLOBAL"
+      }
+    ],
+    "quotas": {
+      "TOPIC_PARTITIONS": {
+        "scope": "ENV:development",
+        "limit": 450,
+        "definitionRevision": 3
+      }
+    },
+    "parameters": {}
+  },
+  "facts": {
+    "complete": true,
+    "stateToken": {
+      "opaque": "st-example"
+    },
+    "ownership": {
+      "teamId": "team-a",
+      "repositoryId": "repo-orders",
+      "ownerTeamId": "team-a"
+    },
+    "principals": [
+      {
+        "principalId": "sa-123",
+        "type": "SERVICE_ACCOUNT",
+        "ownerTeamId": "team-a"
+      }
+    ],
+    "actionFacts": {
+      "action-001": {
+        "before": {
+          "name": "legacy-orders",
+          "partitions": 6,
+          "configuration": {
+            "retention.ms": "604800000"
+          }
+        },
+        "after": {
+          "name": "legacy-orders",
+          "partitions": 6,
+          "configuration": {
+            "retention.ms": "259200000"
+          }
+        }
+      },
+      "action-002": {
+        "before": null,
+        "after": {
+          "name": "orders.events",
+          "partitions": 12
+        }
+      },
+      "action-003": {
+        "before": {
+          "role": "DeveloperRead",
+          "principal": "sa-123",
+          "resource": "orders.old"
+        },
+        "after": null
+      }
+    },
+    "usage": {
+      "TOPIC_PARTITIONS": {
+        "scope": "ENV:development",
+        "before": 120,
+        "after": 132,
+        "executionPeak": 132
+      }
+    }
+  },
+  "plan": {
+    "id": "backend-plan-example",
+    "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "attempt": 1,
+    "actions": [
+      {
+        "actionId": "action-001",
+        "operation": "UPDATE",
+        "actionType": "TOPIC_UPDATE",
+        "resource": {
+          "type": "TOPIC",
+          "key": "development/legacy-orders",
+          "name": "legacy-orders",
+          "incarnationId": "existing-incarnation"
+        },
+        "payload": {
+          "config.retention.ms": "259200000"
+        },
+        "dependsOn": []
+      },
+      {
+        "actionId": "action-002",
+        "operation": "CREATE",
+        "actionType": "TOPIC_CREATE",
+        "resource": {
+          "type": "TOPIC",
+          "key": "development/orders.events",
+          "name": "orders.events"
+        },
+        "payload": {
+          "name": "orders.events",
+          "partitions": "12"
+        },
+        "dependsOn": []
+      },
+      {
+        "actionId": "action-003",
+        "operation": "DELETE",
+        "actionType": "RBAC_REVOKE",
+        "resource": {
+          "type": "RBAC",
+          "key": "development/sa-123#orders.old#DeveloperRead",
+          "incarnationId": "binding-incarnation"
+        },
+        "payload": {},
+        "dependsOn": []
+      }
+    ]
+  },
+  "manifest": {},
+  "exceptions": [],
+  "resourceExemptions": [
+    {
+      "id": "exemption-rule-uuid",
+      "revision": 4,
+      "type": "RESOURCE_LEGACY",
+      "teamId": "team-a",
+      "environmentId": "development",
+      "resourceType": "TOPIC",
+      "resourceKey": "development/legacy-orders",
+      "incarnationId": "existing-incarnation",
+      "policyId": "TOPIC_NAMING",
+      "policySemanticsVersion": "1",
+      "constraintKey": "AUTHORIZED_PREFIX",
+      "propertyPath": "/name",
+      "comparisonStrategy": "PRESERVE_EXACT",
+      "toleratedCondition": "legacy-orders",
+      "status": "ACTIVE"
+    }
+  ],
+  "approvalEvidence": []
+}

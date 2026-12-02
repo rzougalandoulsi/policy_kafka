@@ -1,0 +1,487 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://itland.com/governance/opa/decision/3.0",
+  "title": "Final decision, contract 3.0",
+  "description": "result of data.governance.core.evaluation.decision. ERROR is never produced by OPA; Governance records it for technical failures.",
+  "type": "object",
+  "additionalProperties": false,
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "required": [
+        "findingKey",
+        "policyId",
+        "policySemanticsVersion",
+        "constraintKey",
+        "effect",
+        "grantKindsAccepted",
+        "subjectKind",
+        "subjectKey"
+      ],
+      "properties": {
+        "findingKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "policyId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "policySemanticsVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "constraintKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "effect": {
+          "type": "string",
+          "enum": [
+            "DENY",
+            "REQUIRE_APPROVAL",
+            "WARN"
+          ]
+        },
+        "grantKindsAccepted": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "PRINCIPAL_EXCEPTION",
+              "RESOURCE_LEGACY"
+            ]
+          },
+          "uniqueItems": true,
+          "description": "Empty for a hard denial. A CREATE never lists RESOURCE_LEGACY."
+        },
+        "subjectKind": {
+          "type": "string",
+          "enum": [
+            "RESOURCE",
+            "TEAM_QUOTA",
+            "MANIFEST",
+            "IDENTITY",
+            "REPOSITORY"
+          ]
+        },
+        "subjectKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resourceType": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resourceKey": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "incarnationId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "propertyPath": {
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "JSON Pointer, or @constraint when no single property applies"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "operation": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "CREATE",
+                "UPDATE",
+                "DELETE",
+                "UNCHANGED"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "actionId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "enforcement": {
+          "type": "string",
+          "enum": [
+            "enforce",
+            "shadow"
+          ]
+        },
+        "messageCode": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "approvalRequirement": {
+      "type": "object",
+      "required": [
+        "requirementId",
+        "requirementVersion",
+        "eligibleGroups",
+        "quorum",
+        "requesterMayApprove",
+        "expiresAfterSeconds",
+        "target"
+      ],
+      "properties": {
+        "requirementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requirementVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "eligibleGroups": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "quorum": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "requesterMayApprove": {
+          "type": "boolean"
+        },
+        "expiresAfterSeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "target": {
+          "type": "object",
+          "required": [
+            "kind",
+            "manifestDigest"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "MANIFEST",
+                "PLAN"
+              ]
+            },
+            "manifestDigest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$|^[0-9a-f]{64}$"
+            },
+            "planDigest": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^sha256:[0-9a-f]{64}$|^[0-9a-f]{64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "findingKeys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "contractVersion",
+    "evaluationComplete",
+    "evaluatedPolicyGroups",
+    "outcome",
+    "blockingFindings",
+    "exemptedFindings",
+    "approvalRequirements",
+    "satisfiedRequirements",
+    "warnings",
+    "missingContext"
+  ],
+  "properties": {
+    "contractVersion": {
+      "const": 3
+    },
+    "evaluationComplete": {
+      "type": "boolean",
+      "description": "False when a required bundle, evaluator or fact was missing. Governance then records ERROR and never authorizes."
+    },
+    "evaluatedPolicyGroups": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "core",
+          "manifests",
+          "naming",
+          "quotas",
+          "resources",
+          "changes"
+        ]
+      },
+      "uniqueItems": true
+    },
+    "missingContext": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "deferredChecks": {
+      "type": "array",
+      "description": "Checks an admission evaluation leaves to the plan stage. Must be empty at ACTION_PLAN.",
+      "items": {
+        "type": "object",
+        "required": [
+          "policyId",
+          "reason"
+        ],
+        "properties": {
+          "policyId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "ALLOW",
+        "DENY",
+        "REQUIRE_APPROVAL"
+      ]
+    },
+    "blockingFindings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/finding"
+      }
+    },
+    "exemptedFindings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "findingKey",
+          "grantKind",
+          "grantId",
+          "grantRevision"
+        ],
+        "properties": {
+          "findingKey": {
+            "type": "string",
+            "minLength": 1
+          },
+          "grantKind": {
+            "type": "string",
+            "enum": [
+              "PRINCIPAL_EXCEPTION",
+              "RESOURCE_LEGACY"
+            ]
+          },
+          "grantId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "grantRevision": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "approvalRequirements": {
+      "type": "array",
+      "description": "Obligations still unsatisfied.",
+      "items": {
+        "$ref": "#/$defs/approvalRequirement"
+      }
+    },
+    "satisfiedRequirements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "requirementId",
+          "approvalCaseId"
+        ],
+        "properties": {
+          "requirementId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "approvalCaseId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/finding"
+      }
+    },
+    "shadowFindings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/finding"
+      }
+    },
+    "proposedExemptionUpdates": {
+      "type": "array",
+      "description": "Applied by Governance only after the backend confirms the predicate.",
+      "items": {
+        "type": "object",
+        "required": [
+          "grantId",
+          "grantRevision",
+          "transition",
+          "confirmWhen"
+        ],
+        "properties": {
+          "grantId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "grantRevision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "transition": {
+            "type": "string",
+            "enum": [
+              "TIGHTEN",
+              "REMEDIATED",
+              "RETIRED"
+            ]
+          },
+          "newToleratedCondition": {},
+          "confirmWhen": {
+            "type": "object",
+            "required": [
+              "actionId",
+              "incarnationId"
+            ],
+            "properties": {
+              "actionId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "incarnationId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "propertyPath": {
+                "type": "string"
+              },
+              "value": {}
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "outcome": {
+            "const": "ALLOW"
+          }
+        },
+        "required": [
+          "outcome"
+        ]
+      },
+      "then": {
+        "properties": {
+          "evaluationComplete": {
+            "const": true
+          },
+          "blockingFindings": {
+            "maxItems": 0
+          },
+          "approvalRequirements": {
+            "maxItems": 0
+          },
+          "missingContext": {
+            "maxItems": 0
+          }
+        }
+      }
+    }
+  ]
+}

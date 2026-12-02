@@ -6,11 +6,12 @@ import { Button } from '@/components/ui/button';
 import { Card, CardBody } from '@/components/ui/card';
 import { Field, Textarea } from '@/components/ui/form';
 import { InlineAlert } from '@/components/ui/states';
+import { safeReturnTo } from '@/lib/utils';
 
 export function LoginPage() {
   const { status, login, loginWithToken, config } = useAuth();
   const location = useLocation();
-  const returnTo = (location.state as { returnTo?: string } | null)?.returnTo ?? '/';
+  const returnTo = safeReturnTo((location.state as { returnTo?: string } | null)?.returnTo);
   const [token, setToken] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

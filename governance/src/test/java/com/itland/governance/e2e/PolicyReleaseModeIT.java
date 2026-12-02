@@ -112,6 +112,9 @@ class PolicyReleaseModeIT {
     Map<String, Map<String, Object>> bundles = (Map<String, Map<String, Object>>) local.get("bundles");
     bundles.forEach((name, b) -> revisions.put(name, (String) b.get("revision")));
     releaseId = (String) local.get("releaseId");
+    // target/ survives a build without `clean`: a bundle published by an earlier run under the same revision would
+    // already be there, and the withheld one would not be missing.
+    org.springframework.util.FileSystemUtils.deleteRecursively(ARTIFACTS);
     Files.createDirectories(WORK);
     for (String name : revisions.keySet()) if (!name.equals(withheld)) publish(name);
     // The mounted manifest: what Governance expects, independent of what Artifactory currently serves.

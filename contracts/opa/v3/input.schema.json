@@ -1,0 +1,885 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://itland.com/governance/opa/input/3.0",
+  "title": "Governance OPA input, contract 3.0",
+  "description": "Document Governance POSTs to data.governance.core.evaluation.violations and .decision. Both calls of one evaluation attempt carry the same base context; the second adds the selected exceptions, resource exemptions and verified approval evidence. Nothing privileged comes from the client body.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contractVersion",
+    "evaluation",
+    "request",
+    "principal",
+    "configuration",
+    "facts",
+    "plan",
+    "manifest",
+    "exceptions",
+    "resourceExemptions",
+    "approvalEvidence"
+  ],
+  "properties": {
+    "contractVersion": {
+      "const": 3
+    },
+    "evaluation": {
+      "type": "object",
+      "required": [
+        "id",
+        "stage",
+        "time",
+        "expectedPolicyRelease"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "stage": {
+          "type": "string",
+          "enum": [
+            "MANIFEST",
+            "ACTION_PLAN",
+            "TEAM_REGISTRATION"
+          ]
+        },
+        "phase": {
+          "type": "string",
+          "enum": [
+            "DETECT",
+            "FINAL"
+          ]
+        },
+        "time": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expectedPolicyRelease": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "request": {
+      "type": "object",
+      "required": [
+        "id",
+        "mode",
+        "teamId",
+        "manifestDigest"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "APPLY",
+            "DRY_RUN"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "MANIFEST_SUBMISSION",
+            "TEAM_REGISTRATION"
+          ]
+        },
+        "teamId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repositoryId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "environmentId": {
+          "type": "string"
+        },
+        "manifestDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$|^[0-9a-f]{64}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "principal": {
+      "type": "object",
+      "required": [
+        "issuer",
+        "subject",
+        "authorizedTeamIds"
+      ],
+      "properties": {
+        "issuer": {
+          "type": "string",
+          "minLength": 1
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1
+        },
+        "clientId": {
+          "type": "string"
+        },
+        "authorizedTeamIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "configuration": {
+      "type": "object",
+      "required": [
+        "teamRevision",
+        "teamStatus",
+        "authorizedPrefixes",
+        "quotas",
+        "parameters"
+      ],
+      "properties": {
+        "teamRevision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "teamStatus": {
+          "type": "string",
+          "enum": [
+            "PENDING_REGISTRATION",
+            "ACTIVE",
+            "SUSPENDED",
+            "DISABLED"
+          ]
+        },
+        "authorizedPrefixes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "prefix",
+              "resourceType",
+              "scopeKey"
+            ],
+            "properties": {
+              "prefix": {
+                "type": "string",
+                "minLength": 1
+              },
+              "resourceType": {
+                "type": "string",
+                "minLength": 1
+              },
+              "scopeKey": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "quotas": {
+          "type": "object",
+          "description": "Keyed by metric. A metric the policies require and that is absent here is missing context, never an unlimited allocation.",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "scope",
+              "limit",
+              "definitionRevision"
+            ],
+            "properties": {
+              "scope": {
+                "type": "string",
+                "minLength": 1
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "definitionRevision": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "overrideId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "overrideRevision": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "overrideExpiresAt": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "parameters": {
+          "type": "object"
+        },
+        "parametersSchemaVersion": {
+          "type": "integer"
+        },
+        "enforcement": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "enum": [
+              "enforce",
+              "shadow"
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "facts": {
+      "type": "object",
+      "required": [
+        "complete"
+      ],
+      "properties": {
+        "complete": {
+          "type": "boolean"
+        },
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "stateToken": {
+          "anyOf": [
+            {
+              "type": "object",
+              "required": [
+                "opaque"
+              ],
+              "properties": {
+                "opaque": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ownership": {
+          "anyOf": [
+            {
+              "type": "object",
+              "required": [
+                "teamId",
+                "repositoryId"
+              ],
+              "properties": {
+                "teamId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "repositoryId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "ownerTeamId": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "principals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "principalId",
+              "type"
+            ],
+            "properties": {
+              "principalId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "type": {
+                "type": "string",
+                "minLength": 1
+              },
+              "ownerTeamId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "actionFacts": {
+          "type": "object",
+          "description": "Keyed by actionId. before is null for CREATE, after is null for a removal.",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "before",
+              "after"
+            ],
+            "properties": {
+              "before": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "description": "Confirmed or effective properties of one resource."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "after": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "description": "Confirmed or effective properties of one resource."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "unchangedResources": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object"
+          }
+        },
+        "usage": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "scope",
+              "before",
+              "after",
+              "executionPeak"
+            ],
+            "properties": {
+              "scope": {
+                "type": "string",
+                "minLength": 1
+              },
+              "before": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "after": {
+                "type": "integer"
+              },
+              "executionPeak": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "plan": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "digest",
+            "actions"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$|^[0-9a-f]{64}$"
+            },
+            "attempt": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "actions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "actionId",
+                  "operation",
+                  "resource",
+                  "payload",
+                  "dependsOn"
+                ],
+                "properties": {
+                  "actionId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "operation": {
+                    "type": "string",
+                    "enum": [
+                      "CREATE",
+                      "UPDATE",
+                      "DELETE"
+                    ]
+                  },
+                  "actionType": {
+                    "type": "string",
+                    "description": "Processor vocabulary, e.g. TOPIC_CREATE"
+                  },
+                  "resource": {
+                    "type": "object",
+                    "required": [
+                      "type",
+                      "key"
+                    ],
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "key": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "incarnationId": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "payload": {
+                    "type": "object"
+                  },
+                  "dependsOn": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "manifest": {
+      "type": "object",
+      "description": "Stage MANIFEST: the submitted manifest, normalised. Stage ACTION_PLAN: may be empty."
+    },
+    "exceptions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "revision",
+          "policyId",
+          "policySemanticsVersion",
+          "constraintKey",
+          "subjectType",
+          "subject",
+          "scope",
+          "validFrom",
+          "expiresAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "type": {
+            "const": "PRINCIPAL_EXCEPTION"
+          },
+          "teamId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "policyId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "policySemanticsVersion": {
+            "type": "string",
+            "minLength": 1
+          },
+          "constraintKey": {
+            "type": "string",
+            "minLength": 1
+          },
+          "subjectType": {
+            "type": "string",
+            "enum": [
+              "PRINCIPAL",
+              "TEAM"
+            ]
+          },
+          "subject": {
+            "type": "object"
+          },
+          "scope": {
+            "type": "object",
+            "required": [
+              "schemaVersion"
+            ]
+          },
+          "conditions": {
+            "type": "object"
+          },
+          "validFrom": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "resourceExemptions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "revision",
+          "type",
+          "teamId",
+          "resourceType",
+          "resourceKey",
+          "incarnationId",
+          "policyId",
+          "policySemanticsVersion",
+          "constraintKey",
+          "propertyPath",
+          "comparisonStrategy",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "type": {
+            "const": "RESOURCE_LEGACY"
+          },
+          "parentId": {
+            "type": "string"
+          },
+          "parentRevision": {
+            "type": "integer"
+          },
+          "teamId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "environmentId": {
+            "type": "string"
+          },
+          "resourceType": {
+            "type": "string",
+            "minLength": 1
+          },
+          "resourceKey": {
+            "type": "string",
+            "minLength": 1
+          },
+          "incarnationId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "policyId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "policySemanticsVersion": {
+            "type": "string",
+            "minLength": 1
+          },
+          "constraintKey": {
+            "type": "string",
+            "minLength": 1
+          },
+          "propertyPath": {
+            "type": "string",
+            "minLength": 1
+          },
+          "comparisonStrategy": {
+            "type": "string",
+            "enum": [
+              "PRESERVE_EXACT",
+              "MAXIMUM_BOUND",
+              "MINIMUM_BOUND",
+              "PERMISSION_SUBSET",
+              "NOT_EXEMPTABLE"
+            ]
+          },
+          "toleratedCondition": {},
+          "status": {
+            "const": "ACTIVE"
+          },
+          "validFrom": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "approvalEvidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "approvalCaseId",
+          "requirementId",
+          "requirementVersion",
+          "target",
+          "approvers",
+          "completedAt"
+        ],
+        "properties": {
+          "approvalCaseId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "requirementId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "requirementVersion": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "target": {
+            "type": "object",
+            "required": [
+              "kind",
+              "manifestDigest"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "MANIFEST",
+                  "PLAN"
+                ]
+              },
+              "manifestDigest": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$|^[0-9a-f]{64}$"
+              },
+              "planDigest": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$|^[0-9a-f]{64}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "requirementsDigest": {
+            "type": "string"
+          },
+          "approvers": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "issuer",
+                "subject",
+                "decidedAt"
+              ],
+              "properties": {
+                "issuer": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "subject": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "decidedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "groups": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "completedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "evaluation": {
+            "properties": {
+              "stage": {
+                "const": "ACTION_PLAN"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "plan": {
+            "type": "object"
+          },
+          "facts": {
+            "required": [
+              "complete",
+              "stateToken",
+              "ownership",
+              "actionFacts",
+              "usage"
+            ]
+          }
+        }
+      }
+    }
+  ]
+}
