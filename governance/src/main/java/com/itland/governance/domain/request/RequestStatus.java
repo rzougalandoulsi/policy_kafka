@@ -16,10 +16,14 @@ public enum RequestStatus {
   STALE_PLAN,
   REJECTED_BY_ORCHESTRATOR,
   COMPLETED,
-  FAILED;
+  FAILED,
+  /** Dry run: the plan and the policy report are complete; nothing was executed and no approval was opened. */
+  DRY_RUN_COMPLETED,
+  /** Cancelled before any execution command was issued. */
+  CANCELLED;
 
   private static final Set<RequestStatus> TERMINAL = Set.of(
-      STAGE1_DENIED, PLAN_REJECTED, APPROVAL_EXPIRED, STALE_PLAN, REJECTED_BY_ORCHESTRATOR, COMPLETED, FAILED);
+      STAGE1_DENIED, PLAN_REJECTED, APPROVAL_EXPIRED, STALE_PLAN, REJECTED_BY_ORCHESTRATOR, COMPLETED, FAILED, DRY_RUN_COMPLETED, CANCELLED);
 
   public boolean terminal() {
     return TERMINAL.contains(this);

@@ -1,0 +1,93 @@
+package com.itland.governance.infrastructure.persistence;
+
+import com.itland.governance.configuration.Json;
+import com.itland.governance.domain.request.WorkItem;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * Durable work queue. A worker claims rows for a bounded time; a claim that expires (the worker died) makes the row
+ * available again, so work committed with a request is never lost with the process that accepted it.
+ */
+@Repository
+public class WorkItemRepository {
+
+  private final JdbcClient jdbc;
+  private Json json; // not final: referenced from row-mapper field initializers
+
+  public WorkItemRepository(JdbcClient jdbc, Json json) {
+    this.jdbc = jdbc;
+    this.json = json;
+  }
+
+  private final RowMapper<WorkItem> mapper = (rs, i) -> new WorkItem(
+      rs.getString("id"), rs.getString("deduplication_key"), rs.getString("request_id"), WorkItem.Type.valueOf(rs.getString("work_type")),
+      json.readMap(rs.getString("subject_ref")), WorkItem.Status.valueOf(rs.getString("status")), Jdbc.instant(rs, "available_at"),
+      rs.getInt("attempt_count"), rs.getString("last_error_code"), Jdbc.instant(rs, "created_at"));
+
+  /** Schedules the work once per deduplication key; scheduling it again is a no-op. Call inside the owning transaction. */
+  public void enqueue(String deduplicationKey, String requestId, WorkItem.Type type, Map<String, Object> subject, Instant now) {
+    jdbc.sql("""
+        INSERT INTO governance_work_item (id, deduplication_key, request_id, work_type, subject_ref, status, available_at, created_at, updated_at)
+        VALUES (:id, :key, :request, :type, cast(:subject as jsonb), 'READY', :now, :now, :now)
+        ON CONFLICT (deduplication_key) DO NOTHING
+        """)
+        .param("id", "work-" + UUID.randomUUID()).param("key", deduplicationKey).param("request", requestId).param("type", type.name())
+        .param("subject", json.write(subject)).param("now", Jdbc.ts(now)).update();
+  }
+
+  /** Claims due work, oldest first, and work whose claim expired. Rows claimed by another worker are skipped. */
+  public List<WorkItem> claim(String owner, int limit, Duration claimFor, Instant now) {
+    return jdbc.sql("""
+        UPDATE governance_work_item w SET status = 'RUNNING', claim_owner = :owner, claim_expires_at = :until,
+          attempt_count = attempt_count + 1, updated_at = :now
+        WHERE w.id IN (
+          SELECT id FROM governance_work_item
+          WHERE (status IN ('READY', 'RETRY') AND available_at <= :now) OR (status = 'RUNNING' AND claim_expires_at <= :now)
+          ORDER BY available_at, created_at
+          LIMIT :limit
+          FOR UPDATE SKIP LOCKED)
+        RETURNING w.*
+        """)
+        .param("owner", owner).param("until", Jdbc.ts(now.plus(claimFor))).param("now", Jdbc.ts(now)).param("limit", limit)
+        .query(mapper).list();
+  }
+
+  public void done(String id, Instant now) {
+    jdbc.sql("UPDATE governance_work_item SET status = 'DONE', claim_owner = NULL, claim_expires_at = NULL, updated_at = :now WHERE id = :id")
+        .param("now", Jdbc.ts(now)).param("id", id).update();
+  }
+
+  public void retry(String id, Instant availableAt, String errorCode, String error, Instant now) {
+    finish(id, "RETRY", availableAt, errorCode, error, now);
+  }
+
+  /** Stops retrying: an operator has to look at it. The row stays visible with its last error. */
+  public void block(String id, String errorCode, String error, Instant now) {
+    finish(id, "BLOCKED", now, errorCode, error, now);
+  }
+
+  private void finish(String id, String status, Instant availableAt, String errorCode, String error, Instant now) {
+    jdbc.sql("""
+        UPDATE governance_work_item SET status = :s, available_at = :at, claim_owner = NULL, claim_expires_at = NULL,
+          last_error_code = :code, last_error = :error, updated_at = :now WHERE id = :id
+        """)
+        .param("s", status).param("at", Jdbc.ts(availableAt)).param("code", errorCode)
+        .param("error", error == null ? null : error.substring(0, Math.min(error.length(), 2000))).param("now", Jdbc.ts(now)).param("id", id).update();
+  }
+
+  public List<WorkItem> findByRequest(String requestId) {
+    return jdbc.sql("SELECT * FROM governance_work_item WHERE request_id = :r ORDER BY created_at, id").param("r", requestId).query(mapper).list();
+  }
+
+  public long countByStatus(WorkItem.Status status) {
+    return jdbc.sql("SELECT count(*) FROM governance_work_item WHERE status = :s").param("s", status.name()).query(Long.class).single();
+  }
+}

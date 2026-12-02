@@ -3,6 +3,7 @@ package com.itland.governance.infrastructure.persistence;
 import com.itland.governance.configuration.Json;
 import com.itland.governance.domain.manifest.Manifest;
 import com.itland.governance.domain.request.ManifestRequest;
+import com.itland.governance.domain.request.RequestMode;
 import com.itland.governance.domain.request.RequestStatus;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -29,20 +30,43 @@ public class ManifestRequestRepository {
       json.read(rs.getString("manifest"), Manifest.class), rs.getString("manifest_digest"),
       RequestStatus.valueOf(rs.getString("status")), rs.getString("plan_id"), rs.getString("plan_digest"),
       Jdbc.longOrNull(rs, "state_version"), rs.getString("failure_reason"), rs.getLong("version"),
-      Jdbc.instant(rs, "created_at"), Jdbc.instant(rs, "updated_at"), Jdbc.instant(rs, "completed_at"));
+      Jdbc.instant(rs, "created_at"), Jdbc.instant(rs, "updated_at"), Jdbc.instant(rs, "completed_at"),
+      RequestMode.valueOf(rs.getString("mode")), rs.getString("source_commit"), rs.getString("status_reason_code"), rs.getString("current_plan_id"));
 
   public void insert(ManifestRequest r) {
     jdbc.sql("""
         INSERT INTO manifest_request (id, principal_id, idempotency_key, team_id, repository_id, environment, manifest,
-          manifest_digest, status, version, created_at, updated_at)
-        VALUES (:id, :principal, :key, :team, :repo, :env, cast(:manifest as jsonb), :digest, :status, 0, :created, :created)
+          manifest_digest, status, version, created_at, updated_at, mode, source_commit, request_digest, idempotency_scope)
+        VALUES (:id, :principal, :key, :team, :repo, :env, cast(:manifest as jsonb), :digest, :status, 0, :created, :created,
+          :mode, :sourceCommit, :requestDigest, :scope)
         """)
+        .param("mode", r.mode().name()).param("sourceCommit", r.sourceCommit())
+        .param("requestDigest", requestDigest(r)).param("scope", r.principalId() + "|MANIFEST_SUBMISSION|" + r.teamId())
         .param("id", r.id()).param("principal", r.principalId()).param("key", r.idempotencyKey())
         .param("team", r.teamId()).param("repo", r.repositoryId()).param("env", r.environment())
         .param("manifest", json.write(r.manifest())).param("digest", r.manifestDigest())
         .param("status", r.status().name()).param("created", Jdbc.ts(r.createdAt()))
         .update();
     history(r.id(), null, r.status(), "created", null, r.createdAt());
+  }
+
+  /** Identity of the operation for idempotency: the same key with another digest is a conflict. Mode is part of it. */
+  public static String requestDigest(ManifestRequest r) {
+    return com.itland.platform.contracts.Digests.sha256(String.join("\n", "MANIFEST_SUBMISSION", r.mode().name(), r.teamId(), r.repositoryId(),
+        r.environment(), r.manifestDigest()));
+  }
+
+  public void linkSubmission(String requestId, String artifactId) {
+    jdbc.sql("UPDATE manifest_request SET submitted_artifact_id = :a WHERE id = :id").param("a", artifactId).param("id", requestId).update();
+  }
+
+  /** Moves the convenience pointer to a new plan attempt; historical attempts stay. */
+  public void pointToPlan(String requestId, String requestPlanId) {
+    jdbc.sql("UPDATE manifest_request SET current_plan_id = :p WHERE id = :id").param("p", requestPlanId).param("id", requestId).update();
+  }
+
+  public void reasonCode(String requestId, String reasonCode) {
+    jdbc.sql("UPDATE manifest_request SET status_reason_code = :c WHERE id = :id").param("c", reasonCode).param("id", requestId).update();
   }
 
   public Optional<ManifestRequest> findById(String id) {

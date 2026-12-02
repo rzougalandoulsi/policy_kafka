@@ -817,4 +817,162 @@ class GovernanceEndToEndIT {
         .expectBody().jsonPath("$.requestStatus").isEqualTo("PLAN_AUTHORIZED");
     awaitStatus(requestId, "COMPLETED");
   }
+
+  // ---------------------------------------------------------------- API v2: asynchronous admission, dry run, cancel
+
+  static Map<String, Object> submission(String mode, String repository, String env, List<Map<String, Object>> topics) {
+    return Map.of("mode", mode, "teamId", "team-a", "repositoryId", repository, "environment", env,
+        "source", Map.of("gitCommit", "0123abc"),
+        "manifest", Map.of("resources", Map.of("topics", topics, "rbac", List.of(), "identityPools", List.of())));
+  }
+
+  WebTestClient.ResponseSpec submitV2(Map<String, Object> body, String key) {
+    var spec = client.post().uri("/api/v2/manifests").header("Authorization", "Bearer " + DEV);
+    if (key != null) spec = spec.header("Idempotency-Key", key);
+    return spec.contentType(MediaType.APPLICATION_JSON).bodyValue(body).exchange();
+  }
+
+  @SuppressWarnings("unchecked")
+  String acceptedV2(Map<String, Object> body) {
+    Map<String, Object> accepted = submitV2(body, UUID.randomUUID().toString()).expectStatus().isAccepted().expectBody(Map.class).returnResult().getResponseBody();
+    return (String) accepted.get("requestId");
+  }
+
+  @SuppressWarnings("unchecked")
+  Map<String, Object> requestV2(String requestId) {
+    return client.get().uri("/api/v2/requests/" + requestId).header("Authorization", "Bearer " + DEV).exchange()
+        .expectStatus().isOk().expectBody(Map.class).returnResult().getResponseBody();
+  }
+
+  Map<String, Object> awaitV2(String requestId, String status) {
+    await().atMost(Duration.ofSeconds(90)).pollInterval(Duration.ofMillis(500))
+        .untilAsserted(() -> assertThat(requestV2(requestId).get("status")).isEqualTo(status));
+    return requestV2(requestId);
+  }
+
+  long commandsSent(String requestId, String commandType) {
+    return jdbc.sql("SELECT count(*) FROM kafka_outbox WHERE request_id = :r AND headers ->> 'commandType' = :t")
+        .param("r", requestId).param("t", commandType).query(Long.class).single();
+  }
+
+  @Test
+  @Order(25)
+  @SuppressWarnings("unchecked")
+  void v2SubmissionIsStoredThenAdmittedFromDurableWorkAndCompletes() {
+    configureTeam(List.of("team-a."), Map.of("topicPartitions", 4096), "v2 scenarios");
+    Map<String, Object> body = submission("APPLY", "repo-v2", "development", List.of(topic("team-a.v2-orders", 3)));
+
+    submitV2(body, null).expectStatus().isBadRequest().expectBody().jsonPath("$.code").isEqualTo("IDEMPOTENCY_KEY_REQUIRED");
+
+    String key = "v2-" + UUID.randomUUID();
+    Map<String, Object> accepted = submitV2(body, key).expectStatus().isAccepted().expectHeader().exists("Location")
+        .expectBody(Map.class).returnResult().getResponseBody();
+    String requestId = (String) accepted.get("requestId");
+    assertThat(accepted).containsEntry("statusUrl", "/api/v2/requests/" + requestId);
+
+    Map<String, Object> done = awaitV2(requestId, "COMPLETED");
+    assertThat(done).containsEntry("mode", "APPLY").containsEntry("sourceCommit", "0123abc").containsEntry("terminal", true);
+    assertThat((Map<String, Object>) done.get("currentPlan")).containsEntry("attempt", 1).containsEntry("status", "SUCCEEDED");
+
+    // A2: the same key replays the original request; the same key for another mode is a conflict.
+    submitV2(body, key).expectStatus().isOk().expectBody().jsonPath("$.requestId").isEqualTo(requestId);
+    submitV2(submission("DRY_RUN", "repo-v2", "development", List.of(topic("team-a.v2-orders", 3))), key).expectStatus().isEqualTo(409)
+        .expectBody().jsonPath("$.code").isEqualTo("IDEMPOTENCY_CONFLICT");
+
+    client.get().uri("/api/v2/requests/" + requestId + "/plans").header("Authorization", "Bearer " + DEV).exchange().expectStatus().isOk()
+        .expectBody().jsonPath("$.length()").isEqualTo(1).jsonPath("$[0].status").isEqualTo("SUCCEEDED");
+    client.get().uri("/api/v2/requests/" + requestId + "/plan").header("Authorization", "Bearer " + DEV).exchange().expectStatus().isOk()
+        .expectBody().jsonPath("$.actions.length()").isEqualTo(1).jsonPath("$.plan.attempt").isEqualTo(1);
+    client.get().uri("/api/v2/requests/" + requestId).header("Authorization", "Bearer " + OUTSIDER).exchange().expectStatus().isForbidden();
+
+    // Evidence of the request: what was submitted, what was planned, what the backend confirmed.
+    assertThat(jdbc.sql("SELECT artifact_type FROM request_artifact WHERE request_id = :r ORDER BY created_at, id").param("r", requestId).query(String.class).list())
+        .containsExactly("SUBMISSION", "PLAN", "EXECUTION_RESULT");
+    assertThat(jdbc.sql("SELECT status FROM governance_work_item WHERE request_id = :r").param("r", requestId).query(String.class).list()).containsExactly("DONE");
+    assertThat(decisions(requestId)).extracting(d -> d.get("stage") + ":" + d.get("type")).containsExactly("REQUEST:ALLOW", "ACTION_PLAN:ALLOW");
+  }
+
+  @Test
+  @Order(26)
+  void v2DenialIsReadFromTheRequestNotFromTheHttpStatus() {
+    String requestId = acceptedV2(submission("APPLY", "repo-v2", "development", List.of(topic("v2-unprefixed", 3), topic("team-a.v2-orders", 3))));
+    Map<String, Object> rejected = awaitV2(requestId, "REJECTED");
+    assertThat(rejected).containsEntry("statusReasonCode", "POLICY_DENIED_MANIFEST").containsEntry("terminal", true);
+    assertThat(commandsSent(requestId, "SUBMIT_MANIFEST")).as("a denied manifest never reaches the orchestrator").isZero();
+
+    client.get().uri("/api/v2/requests/" + requestId + "/findings?disposition=BLOCKING&size=1").header("Authorization", "Bearer " + DEV).exchange().expectStatus().isOk()
+        .expectBody().jsonPath("$.outcome").isEqualTo("DENY").jsonPath("$.total").isEqualTo(1).jsonPath("$.findings.length()").isEqualTo(1)
+        .jsonPath("$.findings[0].policyId").isEqualTo("AUTHORIZED_PREFIX_REQUIRED").jsonPath("$.findings[0].resourceName").isEqualTo("v2-unprefixed");
+    client.get().uri("/api/v2/requests/" + requestId + "/findings?size=0").header("Authorization", "Bearer " + DEV).exchange().expectStatus().isBadRequest();
+  }
+
+  /** A24: a dry run plans and reports; it never executes, reserves or opens an approval. */
+  @Test
+  @Order(27)
+  @SuppressWarnings("unchecked")
+  void dryRunReportsWithoutExecutingReservingOrOpeningApprovals() {
+    String allowed = acceptedV2(submission("DRY_RUN", "repo-v2", "development", List.of(topic("team-a.v2-orders", 3), topic("team-a.v2-dry", 3))));
+    Map<String, Object> report = awaitV2(allowed, "DRY_RUN_COMPLETED");
+    assertThat(report).containsEntry("statusReasonCode", "PLAN_WOULD_BE_AUTHORIZED").containsEntry("mode", "DRY_RUN");
+    assertThat((Map<String, Object>) report.get("currentPlan")).containsEntry("status", "DISCARDED");
+    assertThat(commandsSent(allowed, "AUTHORIZE_PLAN")).isZero();
+    assertThat(commandsSent(allowed, "REJECT_PLAN")).as("the plan is discarded at the orchestrator").isEqualTo(1);
+    assertThat(jdbc.sql("SELECT count(*) FROM quota_reservation WHERE request_id = :r").param("r", allowed).query(Long.class).single()).isZero();
+    client.get().uri("/api/v2/requests/" + allowed + "/plan").header("Authorization", "Bearer " + DEV).exchange().expectStatus().isOk()
+        .expectBody().jsonPath("$.actions.length()").isEqualTo(1).jsonPath("$.actions[0].resourceName").isEqualTo("team-a.v2-dry");
+
+    // Nothing was created: the same manifest applied afterwards still has the topic to create.
+    String applied = acceptedV2(submission("APPLY", "repo-v2", "development", List.of(topic("team-a.v2-orders", 3), topic("team-a.v2-dry", 3))));
+    awaitV2(applied, "COMPLETED");
+    client.get().uri("/api/v2/requests/" + applied + "/plan").header("Authorization", "Bearer " + DEV).exchange().expectStatus().isOk()
+        .expectBody().jsonPath("$.actions.length()").isEqualTo(1).jsonPath("$.actions[0].actionType").isEqualTo("TOPIC_CREATE");
+
+    String denied = acceptedV2(submission("DRY_RUN", "repo-v2", "development", List.of(topic("v2-unprefixed", 3))));
+    assertThat(awaitV2(denied, "REJECTED")).containsEntry("mode", "DRY_RUN");
+  }
+
+  @Test
+  @Order(28)
+  void dryRunOfAChangeNeedingApprovalReportsItAndTheApplyCanBeCancelledBeforeExecution() {
+    String create = acceptedV2(submission("APPLY", "repo-v2-prod", "production", List.of(topic("team-a.v2-prod", 3))));
+    awaitV2(create, "COMPLETED");
+
+    String dryRun = acceptedV2(submission("DRY_RUN", "repo-v2-prod", "production", List.of()));
+    assertThat(awaitV2(dryRun, "DRY_RUN_COMPLETED")).containsEntry("statusReasonCode", "PLAN_APPROVAL_REQUIRED");
+    assertThat(jdbc.sql("SELECT count(*) FROM approval_request WHERE request_id = :r").param("r", dryRun).query(Long.class).single())
+        .as("a dry run opens no approval").isZero();
+
+    String apply = acceptedV2(submission("APPLY", "repo-v2-prod", "production", List.of()));
+    assertThat(awaitV2(apply, "PENDING_APPROVAL")).containsEntry("statusReasonCode", "PLAN_APPROVAL_REQUIRED");
+
+    client.post().uri("/api/v2/requests/" + apply + "/cancel").header("Authorization", "Bearer " + OUTSIDER).exchange().expectStatus().isForbidden();
+    client.post().uri("/api/v2/requests/" + apply + "/cancel").header("Authorization", "Bearer " + DEV).contentType(MediaType.APPLICATION_JSON)
+        .bodyValue(Map.of("reason", "no longer needed")).exchange().expectStatus().isOk()
+        .expectBody().jsonPath("$.status").isEqualTo("CANCELLED").jsonPath("$.statusReasonCode").isEqualTo("CANCELLED_BY_REQUESTER");
+    assertThat(jdbc.sql("SELECT status FROM approval_request WHERE request_id = :r").param("r", apply).query(String.class).list()).containsExactly("CANCELLED");
+    assertThat(commandsSent(apply, "REJECT_PLAN")).isEqualTo(1);
+    assertThat(commandsSent(apply, "AUTHORIZE_PLAN")).isZero();
+
+    // Repeating the cancellation is harmless; a request that already ended cannot be cancelled.
+    client.post().uri("/api/v2/requests/" + apply + "/cancel").header("Authorization", "Bearer " + DEV).exchange().expectStatus().isOk();
+    client.post().uri("/api/v2/requests/" + create + "/cancel").header("Authorization", "Bearer " + DEV).exchange().expectStatus().isEqualTo(409)
+        .expectBody().jsonPath("$.code").isEqualTo("REQUEST_CLOSED");
+  }
+
+  @Test
+  @Order(29)
+  void workLeftBehindByADeadWorkerIsPickedUpAgain() {
+    String requestId = acceptedV2(submission("APPLY", "repo-v2", "development", List.of(topic("team-a.v2-orders", 3), topic("team-a.v2-dry", 3))));
+    awaitV2(requestId, "COMPLETED");
+    // A worker claimed this item and died: its claim has expired and nobody signals the queue.
+    jdbc.sql("""
+        INSERT INTO governance_work_item (id, deduplication_key, request_id, work_type, status, available_at, claim_owner, claim_expires_at,
+          attempt_count, created_at, updated_at)
+        VALUES (:id, :id, :r, 'EVALUATE_MANIFEST', 'RUNNING', now() - interval '10 minutes', 'worker-gone', now() - interval '5 minutes', 1, now(), now())
+        """).param("id", "work-orphan-" + requestId).param("r", requestId).update();
+    await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(
+        jdbc.sql("SELECT status || ':' || attempt_count FROM governance_work_item WHERE id = :id").param("id", "work-orphan-" + requestId).query(String.class).single())
+        .isEqualTo("DONE:2"));
+    assertThat(requestV2(requestId)).as("already admitted: running the work again changes nothing").containsEntry("status", "COMPLETED");
+  }
 }

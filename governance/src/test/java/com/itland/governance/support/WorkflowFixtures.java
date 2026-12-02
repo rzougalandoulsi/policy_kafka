@@ -87,7 +87,8 @@ public final class WorkflowFixtures {
   public ManifestRequest newRequest(String repository) {
     Manifest manifest = manifest(repository);
     ManifestRequest r = new ManifestRequest("req-" + UUID.randomUUID(), REQUESTER, "key-" + UUID.randomUUID(), TEAM, repository, ENVIRONMENT,
-        manifest, "sha256:" + UUID.randomUUID().toString().replace("-", ""), RequestStatus.RECEIVED, null, null, null, null, 0, clock.instant(), clock.instant(), null);
+        manifest, "sha256:" + UUID.randomUUID().toString().replace("-", ""), RequestStatus.RECEIVED, null, null, null, null, 0, clock.instant(), clock.instant(), null,
+        com.itland.governance.domain.request.RequestMode.APPLY, null, null, null);
     requests.insert(r);
     return r;
   }

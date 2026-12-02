@@ -43,4 +43,41 @@ class RequestLifecycleTest {
     assertThat(RequestLifecycle.canTransition(EVALUATION_ERROR, SUBMITTED)).isTrue();
     assertThat(RequestLifecycle.canTransition(EVALUATION_ERROR, PLAN_AUTHORIZED)).isTrue();
   }
+
+  @Test
+  void dryRunEndsWithItsReportAtEitherStage() {
+    assertThat(RequestLifecycle.canTransition(RECEIVED, DRY_RUN_COMPLETED)).isTrue();
+    assertThat(RequestLifecycle.canTransition(PLAN_PROPOSED, DRY_RUN_COMPLETED)).isTrue();
+    assertThat(RequestLifecycle.canTransition(PLAN_AUTHORIZED, DRY_RUN_COMPLETED)).isFalse();
+    assertThat(DRY_RUN_COMPLETED.terminal()).isTrue();
+  }
+
+  @Test
+  void cancellationIsPossibleOnlyBeforeAnExecutionCommandExists() {
+    for (RequestStatus s : new RequestStatus[] {RECEIVED, EVALUATION_ERROR, PENDING_APPROVAL_STAGE1, SUBMITTED, PLAN_PROPOSED, PENDING_APPROVAL_STAGE2}) {
+      assertThat(RequestLifecycle.canTransition(s, CANCELLED)).as(s.name()).isTrue();
+    }
+    assertThat(RequestLifecycle.canTransition(PLAN_AUTHORIZED, CANCELLED)).isFalse();
+    assertThat(CANCELLED.terminal()).isTrue();
+  }
+
+  @Test
+  void projectionCoversEveryInternalStatus() {
+    for (RequestStatus s : RequestStatus.values()) {
+      ManifestRequest r = new ManifestRequest("req-1", "p", "k", "team-a", "repo-1", "development", null, "d", s, null, null, null, null, 0,
+          java.time.Instant.EPOCH, java.time.Instant.EPOCH, null, RequestMode.APPLY, null, null, null);
+      RequestProjection p = RequestProjection.of(r);
+      assertThat(p.status().terminal()).as(s.name()).isEqualTo(s.terminal());
+    }
+  }
+
+  @Test
+  void evaluationRetryIsAQualifierOfTheStageBeingValidated() {
+    ManifestRequest admission = new ManifestRequest("req-1", "p", "k", "team-a", "repo-1", "development", null, "d", EVALUATION_ERROR, null, null, null, null, 0,
+        java.time.Instant.EPOCH, java.time.Instant.EPOCH, null, RequestMode.APPLY, null, null, null);
+    assertThat(RequestProjection.of(admission)).isEqualTo(new RequestProjection(RequestProjection.Status.VALIDATING_MANIFEST, "POLICY_EVALUATION_RETRY"));
+    ManifestRequest plan = new ManifestRequest("req-1", "p", "k", "team-a", "repo-1", "development", null, "d", EVALUATION_ERROR, "plan-1", "pd", 1L, null, 0,
+        java.time.Instant.EPOCH, java.time.Instant.EPOCH, null, RequestMode.APPLY, null, null, null);
+    assertThat(RequestProjection.of(plan).status()).isEqualTo(RequestProjection.Status.VALIDATING_PLAN);
+  }
 }

@@ -1,5 +1,12 @@
 package com.itland.governance.application.submission;
 
+import com.itland.governance.configuration.Json;
+import com.itland.governance.domain.request.RequestArtifact;
+import com.itland.governance.domain.request.RequestMode;
+import com.itland.governance.domain.request.WorkItem;
+import com.itland.governance.infrastructure.persistence.RequestArtifactRepository;
+import com.itland.governance.infrastructure.persistence.WorkItemRepository;
+import java.util.Set;
 import com.itland.governance.application.approvals.workflow.ApprovalWorkflowService;
 import com.itland.governance.application.audit.AuditService;
 import com.itland.governance.application.evaluation.PolicyEvaluationService;
@@ -51,10 +58,16 @@ public class ManifestSubmissionService {
   private final AuditService audit;
   private final Blocking blocking;
   private final Clock clock;
+  private final RequestArtifactRepository artifacts;
+  private final WorkItemRepository work;
+  private final Json json;
+
+  private static final java.time.Duration ADMISSION_TIMEOUT = java.time.Duration.ofSeconds(30);
 
   public ManifestSubmissionService(ManifestRequestRepository requests, DecisionRepository decisions, PolicyEvaluationService evaluation,
                                    ApprovalWorkflowService approvals, ManifestCommandPublisher publisher, TeamAuthorization authorization,
-                                   AuditService audit, Blocking blocking, Clock clock) {
+                                   AuditService audit, Blocking blocking, Clock clock,
+                                   RequestArtifactRepository artifacts, WorkItemRepository work, Json json) {
     this.requests = requests;
     this.decisions = decisions;
     this.evaluation = evaluation;
@@ -64,45 +77,26 @@ public class ManifestSubmissionService {
     this.audit = audit;
     this.blocking = blocking;
     this.clock = clock;
+    this.artifacts = artifacts;
+    this.work = work;
+    this.json = json;
   }
 
-  public Mono<Outcome> submit(CallerContext caller, Manifest manifest, String idempotencyKey) {
-    List<String> errors = ManifestValidator.validate(manifest);
-    if (!errors.isEmpty()) {
-      return Mono.error(new SubmissionExceptions.ManifestValidationException(errors));
-    }
-    authorization.requireSubmit(caller, manifest.teamId(), manifest.environment());
-    String key = idempotencyKey == null || idempotencyKey.isBlank() ? "auto-" + UUID.randomUUID() : idempotencyKey;
-    String digest = ManifestMapper.digest(manifest);
+  /** A submission stored durably; {@code replayed} when the idempotency key had already been used with the same content. */
+  public record Accepted(ManifestRequest request, boolean replayed) {}
 
-    record Start(ManifestRequest request, boolean replay) {}
-    return blocking.inTransaction(() -> {
-          Optional<ManifestRequest> existing = requests.findByIdempotency(caller.principalId(), key);
-          if (existing.isPresent()) {
-            ManifestRequest r = existing.get();
-            if (!r.manifestDigest().equals(digest)) throw new SubmissionExceptions.IdempotencyConflictException(r.id());
-            return new Start(r, r.status() != RequestStatus.EVALUATION_ERROR);
-          }
-          Instant now = clock.instant();
-          ManifestRequest created = new ManifestRequest("req-" + UUID.randomUUID(), caller.principalId(), key, manifest.teamId(),
-              manifest.repositoryId(), manifest.environment(), manifest, digest, RequestStatus.RECEIVED, null, null, null, null, 0, now, now, null);
-          try {
-            requests.insert(created);
-          } catch (DuplicateKeyException race) {
-            ManifestRequest r = requests.findByIdempotency(caller.principalId(), key).orElseThrow();
-            if (!r.manifestDigest().equals(digest)) throw new SubmissionExceptions.IdempotencyConflictException(r.id());
-            return new Start(r, true);
-          }
-          audit.record(caller.principalId(), "MANIFEST_SUBMITTED", "manifest_request", created.id(), created.id(),
-              Map.of("teamId", manifest.teamId(), "repositoryId", manifest.repositoryId(), "environment", manifest.environment(), "manifestDigest", digest));
-          return new Start(created, false);
-        })
+  /** Synchronous admission (API v1): the stage 1 decision is part of the HTTP exchange. */
+  public Mono<Outcome> submit(CallerContext caller, Manifest manifest, String idempotencyKey) {
+    validateAndAuthorize(caller, manifest);
+    String key = idempotencyKey == null || idempotencyKey.isBlank() ? "auto-" + UUID.randomUUID() : idempotencyKey;
+    return blocking.inTransaction(() -> accept(caller, manifest, key, RequestMode.APPLY, null, false))
         .flatMap(start -> {
-          if (start.replay()) {
+          // A request whose evaluation failed is evaluated again on the next call with the same key.
+          if (start.replayed() && start.request().status() != RequestStatus.EVALUATION_ERROR) {
             return blocking.call(() -> new Outcome(start.request(), latestDecision(start.request().id()), true));
           }
           return evaluation.evaluate(GovernanceStage.REQUEST, start.request(), caller.roles(), null)
-              .flatMap(decision -> blocking.inTransaction(() -> apply(start.request().id(), decision, caller)))
+              .flatMap(decision -> blocking.inTransaction(() -> apply(start.request().id(), decision, caller.principalId())))
               // The ERROR decision and EVALUATION_ERROR state are committed above; only now fail the HTTP call (503).
               .flatMap(outcome -> outcome.decision().type() == DecisionType.ERROR
                   ? Mono.error(new SubmissionExceptions.EvaluationUnavailableException(outcome.decision()))
@@ -110,13 +104,93 @@ public class ManifestSubmissionService {
         });
   }
 
-  private Outcome apply(String requestId, GovernanceDecision decision, CallerContext caller) {
+  /**
+   * Asynchronous admission (API v2): the request, its submission artifact and the admission work item commit in one
+   * transaction and the call returns. A crash after the commit loses nothing: the work item is picked up again.
+   */
+  public Mono<Accepted> submitAsync(CallerContext caller, Manifest manifest, String idempotencyKey, RequestMode mode, String sourceCommit) {
+    if (idempotencyKey == null || idempotencyKey.isBlank()) {
+      return Mono.error(new SubmissionExceptions.MissingIdempotencyKeyException());
+    }
+    validateAndAuthorize(caller, manifest);
+    return blocking.inTransaction(() -> accept(caller, manifest, idempotencyKey, mode == null ? RequestMode.APPLY : mode, sourceCommit, true));
+  }
+
+  private void validateAndAuthorize(CallerContext caller, Manifest manifest) {
+    List<String> errors = ManifestValidator.validate(manifest);
+    if (!errors.isEmpty()) {
+      throw new SubmissionExceptions.ManifestValidationException(errors);
+    }
+    authorization.requireSubmit(caller, manifest.teamId(), manifest.environment());
+  }
+
+  /** Runs inside a transaction. */
+  private Accepted accept(CallerContext caller, Manifest manifest, String key, RequestMode mode, String sourceCommit, boolean scheduleAdmission) {
+    Instant now = clock.instant();
+    ManifestRequest created = new ManifestRequest("req-" + UUID.randomUUID(), caller.principalId(), key, manifest.teamId(),
+        manifest.repositoryId(), manifest.environment(), manifest, ManifestMapper.digest(manifest), RequestStatus.RECEIVED, null, null, null, null, 0, now, now, null,
+        mode, sourceCommit, null, null);
+    String digest = ManifestRequestRepository.requestDigest(created);
+    Optional<ManifestRequest> existing = requests.findByIdempotency(caller.principalId(), key);
+    if (existing.isEmpty()) {
+      try {
+        requests.insert(created);
+      } catch (DuplicateKeyException race) {
+        existing = requests.findByIdempotency(caller.principalId(), key);
+      }
+    }
+    if (existing.isPresent()) {
+      // Same key, same operation: the original request. Same key, other manifest or other mode: a conflict.
+      ManifestRequest r = existing.get();
+      if (!ManifestRequestRepository.requestDigest(r).equals(digest)) throw new SubmissionExceptions.IdempotencyConflictException(r.id());
+      return new Accepted(r, true);
+    }
+    String artifactId = artifacts.insert(created.id(), RequestArtifact.Type.SUBMISSION, "governance.manifest", 1, 1, created.manifestDigest(), json.write(manifest), now);
+    requests.linkSubmission(created.id(), artifactId);
+    if (scheduleAdmission) {
+      work.enqueue("EVALUATE_MANIFEST:" + created.id(), created.id(), WorkItem.Type.EVALUATE_MANIFEST,
+          Map.of("actor", caller.principalId(), "roles", List.copyOf(caller.roles())), now);
+    }
+    audit.record(caller.principalId(), "MANIFEST_SUBMITTED", "manifest_request", created.id(), created.id(),
+        Map.of("teamId", manifest.teamId(), "repositoryId", manifest.repositoryId(), "environment", manifest.environment(),
+            "manifestDigest", created.manifestDigest(), "mode", mode.name()));
+    return new Accepted(created, false);
+  }
+
+  /**
+   * Admission of a stored request, run from its work item. The OPA call happens outside any transaction; the decision
+   * and its consequences commit together afterwards. Returns the decision so the caller can decide to retry.
+   */
+  public GovernanceDecision admit(String requestId, String actor, Set<String> roles) {
+    ManifestRequest request = requests.findById(requestId).orElseThrow();
+    if (request.status() != RequestStatus.RECEIVED && request.status() != RequestStatus.EVALUATION_ERROR) {
+      return null; // already admitted, rejected or cancelled: nothing left to do
+    }
+    GovernanceDecision decision = evaluation.evaluate(GovernanceStage.REQUEST, request, roles, null).block(ADMISSION_TIMEOUT);
+    if (decision == null) throw new IllegalStateException("Admission evaluation produced no decision for " + requestId);
+    blocking.transactional(() -> apply(requestId, decision, actor));
+    return decision;
+  }
+
+  /** Admission could not be evaluated within the retry budget: the request ends as a technical failure, never as an approval. */
+  public void admissionExhausted(String requestId, String error) {
+    blocking.transactionalVoid(() -> {
+      ManifestRequest request = requests.findById(requestId).orElseThrow();
+      if (!RequestLifecycle.canTransition(request.status(), RequestStatus.FAILED)) return;
+      requests.transition(requestId, request.version(), request.status(), RequestStatus.FAILED, "Policy evaluation unavailable: " + error, null, null, null, null, clock.instant());
+      requests.reasonCode(requestId, "POLICY_EVALUATION_UNAVAILABLE");
+      audit.record("system", "ADMISSION_EVALUATION_EXHAUSTED", "manifest_request", requestId, requestId, Map.of("error", error == null ? "" : error));
+    });
+  }
+
+  private Outcome apply(String requestId, GovernanceDecision decision, String actor) {
     ManifestRequest request = requests.findById(requestId).orElseThrow();
     decisions.insert(decision);
     Instant now = clock.instant();
     RequestStatus target = switch (decision.type()) {
       case DENY -> RequestStatus.STAGE1_DENIED;
-      case REQUIRE_APPROVAL -> RequestStatus.PENDING_APPROVAL_STAGE1;
+      // A dry run reports the approval it would need; it never opens an approval task.
+      case REQUIRE_APPROVAL -> request.dryRun() ? RequestStatus.DRY_RUN_COMPLETED : RequestStatus.PENDING_APPROVAL_STAGE1;
       case ALLOW -> RequestStatus.SUBMITTED;
       case ERROR -> RequestStatus.EVALUATION_ERROR;
     };
@@ -129,8 +203,9 @@ public class ManifestSubmissionService {
     }
     String reason = switch (decision.type()) {
       case DENY -> "Denied by policy: " + decision.blockingViolations().stream().map(v -> v.policyId()).distinct().toList();
-      case REQUIRE_APPROVAL -> "Approval required: " + decision.enforcedApprovals().stream().map(a -> a.policyId()).distinct().toList();
-      case ALLOW -> "Stage 1 allowed; submitted to orchestrator";
+      case REQUIRE_APPROVAL -> (request.dryRun() ? "Dry run: approval would be required: " : "Approval required: ")
+          + decision.enforcedApprovals().stream().map(a -> a.policyId()).distinct().toList();
+      case ALLOW -> request.dryRun() ? "Admitted for read-only planning (dry run)" : "Stage 1 allowed; submitted to orchestrator";
       case ERROR -> decision.errorMessage();
     };
     if (!requests.transition(requestId, request.version(), request.status(), target, reason, null, null, null, null, now)) {
@@ -138,10 +213,16 @@ public class ManifestSubmissionService {
     }
     switch (decision.type()) {
       case ALLOW -> publisher.enqueueSubmit(request);
-      case REQUIRE_APPROVAL -> approvals.open(request, decision, GovernanceStage.REQUEST, decision.enforcedApprovals(), request.manifestDigest(), null, null);
+      case REQUIRE_APPROVAL -> {
+        if (request.dryRun()) {
+          requests.reasonCode(requestId, "MANIFEST_APPROVAL_REQUIRED");
+        } else {
+          approvals.open(request, decision, GovernanceStage.REQUEST, decision.enforcedApprovals(), request.manifestDigest(), null, null);
+        }
+      }
       default -> { }
     }
-    audit.record(caller.principalId(), "STAGE1_DECISION", "manifest_request", requestId, requestId,
+    audit.record(actor, "STAGE1_DECISION", "manifest_request", requestId, requestId,
         Map.of("decisionId", decision.id(), "type", decision.type().name(), "policyRevision", decision.policyRevision(),
             "configurationVersion", decision.configurationVersion(), "violations", decision.violations().size(),
             "shadowFindings", decision.shadowViolations().size() + decision.shadowApprovals().size()));

@@ -21,4 +21,16 @@ public record ManifestRequest(
     long version,
     Instant createdAt,
     Instant updatedAt,
-    Instant completedAt) {}
+    Instant completedAt,
+    RequestMode mode,
+    /** Git commit the client supplied as provenance; never proof of authorization. */
+    String sourceCommit,
+    /** Stable code behind the current status, for clients; null when the status needs no qualifier. */
+    String statusReasonCode,
+    /** request_plan.id of the attempt being evaluated or executed. */
+    String currentPlanId) {
+
+  public boolean dryRun() {
+    return mode == RequestMode.DRY_RUN;
+  }
+}

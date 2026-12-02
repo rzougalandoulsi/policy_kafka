@@ -81,6 +81,14 @@ governance:
     # approval is mirrored into a process whose outcome is compared and recorded. legacy: no process instances.
     # Approvals already open keep the implementation they were opened with (governance_approvals_legacy_pending).
     engine: ${GOVERNANCE_WORKFLOW_ENGINE:flowable}
+  # Durable work queue (admission of API v2 submissions today). The sweep is what guarantees pick-up after a crash;
+  # a claim that outlives its duration makes the item available to another worker.
+  work:
+    poll-interval: 500ms
+    batch-size: 20
+    max-attempts: 8
+    claim-duration: 2m
+    retry-backoff: 5s
   outbox:
     poll-interval: 500ms
     batch-size: 100

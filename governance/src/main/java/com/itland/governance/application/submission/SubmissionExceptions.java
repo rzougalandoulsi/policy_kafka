@@ -25,6 +25,13 @@ public final class SubmissionExceptions {
     public String requestId() { return requestId; }
   }
 
+  /** API v2 requires the client to choose the key that makes its retries safe. */
+  public static class MissingIdempotencyKeyException extends RuntimeException {
+    public MissingIdempotencyKeyException() {
+      super("The Idempotency-Key header is required");
+    }
+  }
+
   /** The request was persisted but the policy engine could not produce a trustworthy decision. */
   public static class EvaluationUnavailableException extends RuntimeException {
     private final GovernanceDecision decision;

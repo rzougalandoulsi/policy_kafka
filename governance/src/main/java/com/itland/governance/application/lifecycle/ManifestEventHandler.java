@@ -1,5 +1,14 @@
 package com.itland.governance.application.lifecycle;
 
+import com.itland.governance.configuration.Json;
+import com.itland.governance.domain.decision.DecisionType;
+import com.itland.governance.domain.request.RequestArtifact;
+import com.itland.governance.domain.request.RequestMode;
+import com.itland.governance.domain.request.RequestPlan;
+import com.itland.governance.infrastructure.kafka.AvroJson;
+import com.itland.governance.infrastructure.persistence.RequestArtifactRepository;
+import com.itland.governance.infrastructure.persistence.RequestPlanRepository;
+import java.time.Instant;
 import com.itland.governance.application.approvals.workflow.ApprovalWorkflowService;
 import com.itland.governance.application.audit.AuditService;
 import com.itland.governance.application.evaluation.PolicyEvaluationService;
@@ -66,10 +75,14 @@ public class ManifestEventHandler {
   private final RepositoryUsageRepository usage;
   private final AuditService audit;
   private final Clock clock;
+  private final RequestArtifactRepository artifacts;
+  private final RequestPlanRepository requestPlans;
+  private final Json json;
 
   public ManifestEventHandler(ManifestRequestRepository requests, ProposedPlanRepository plans, DecisionRepository decisions,
                               PolicyEvaluationService evaluation, ApprovalWorkflowService approvals, ManifestCommandPublisher publisher,
-                              QuotaReservationService reservations, RepositoryUsageRepository usage, AuditService audit, Clock clock) {
+                              QuotaReservationService reservations, RepositoryUsageRepository usage, AuditService audit, Clock clock,
+                              RequestArtifactRepository artifacts, RequestPlanRepository requestPlans, Json json) {
     this.requests = requests;
     this.plans = plans;
     this.decisions = decisions;
@@ -80,6 +93,9 @@ public class ManifestEventHandler {
     this.usage = usage;
     this.audit = audit;
     this.clock = clock;
+    this.artifacts = artifacts;
+    this.requestPlans = requestPlans;
+    this.json = json;
   }
 
   public Outcome handle(ManifestEvent event) {
@@ -89,7 +105,7 @@ public class ManifestEventHandler {
       if (event.getPayload() instanceof PlanProposedPayload) {
         // Safety net (e.g. legacy direct ingress): never leave an ungoverned plan pending in the Orchestrator.
         ManifestRequest ghost = new ManifestRequest(event.getRequestId(), "unknown", "", event.getTeamId(), event.getRepositoryId(), event.getEnvironment(),
-            null, "", RequestStatus.RECEIVED, event.getPlanId(), event.getPlanDigest(), event.getStateVersion(), null, 0, clock.instant(), clock.instant(), null);
+            null, "", RequestStatus.RECEIVED, event.getPlanId(), event.getPlanDigest(), event.getStateVersion(), null, 0, clock.instant(), clock.instant(), null, RequestMode.APPLY, null, null, null);
         publisher.enqueueReject(ghost, event.getPlanId(), event.getPlanDigest(), null, "UNKNOWN_REQUEST", List.of());
       }
       return Outcome.ignored("UNKNOWN_REQUEST");
@@ -148,12 +164,22 @@ public class ManifestEventHandler {
         actions.stream().map(a -> new ProposedPlan.PlannedActionView(a.getActionId(), a.getResourceType(), a.getResourceName(), a.getActionType(), a.getPayload())).toList(),
         event.getEventId(), clock.instant());
     plans.upsert(plan);
+    Instant now = clock.instant();
+    // The plan exactly as received is kept as evidence, and recorded as the next attempt of the request.
+    String artifactId = artifacts.insert(request.id(), RequestArtifact.Type.PLAN, ManifestEvent.class.getName(), event.getContractVersion(),
+        payload.getCanonicalizationVersion(), plan.planDigest(), AvroJson.encode(event), now);
+    Map<String, Object> token = new java.util.LinkedHashMap<>();
+    token.put("stateVersion", plan.stateVersion());
+    if (payload.getStateToken() != null) token.put("opaque", payload.getStateToken());
+    RequestPlan attempt = requestPlans.recordAttempt(request.id(), plan.planId(), plan.planDigest(), plan.manifestDigest(), json.write(token),
+        artifactId, event.getContractVersion(), payload.getValidUntil(), now);
+    requests.pointToPlan(request.id(), attempt.id());
     ManifestRequest proposed = transition(request, RequestStatus.PLAN_PROPOSED, "Plan proposed with " + actions.size() + " actions",
         event.getEventId(), plan.planId(), plan.planDigest(), plan.stateVersion());
 
     // Quota admission: hold the team's row lock (when it has a configuration) across the evaluation so the quota rule
     // sees every committed reservation, and reserve this plan's deltas in the same transaction as PLAN_AUTHORIZED.
-    reservations.lockTeam(request.teamId());
+    if (!proposed.dryRun()) reservations.lockTeam(request.teamId());
     GovernanceDecision decision = evaluation.evaluate(GovernanceStage.ACTION_PLAN, proposed, Set.of(), plan).block(EVALUATION_TIMEOUT);
     if (decision == null) throw new RetryableException("Stage 2 evaluation produced no decision");
     decisions.insert(decision);
@@ -161,9 +187,13 @@ public class ManifestEventHandler {
         Map.of("decisionId", decision.id(), "type", decision.type().name(), "planId", plan.planId(), "policyRevision", decision.policyRevision(),
             "shadowFindings", decision.shadowViolations().size() + decision.shadowApprovals().size()));
 
+    if (proposed.dryRun() && decision.type() != DecisionType.ERROR) {
+      return completeDryRun(proposed, plan, decision, event.getEventId());
+    }
     switch (decision.type()) {
       case ALLOW -> {
         transition(proposed, RequestStatus.PLAN_AUTHORIZED, "Stage 2 allowed", event.getEventId(), null, null, null);
+        requestPlans.mark(plan.planId(), RequestPlan.Status.DISPATCHED, clock.instant());
         reservations.reserve(proposed, plan, decision.id());
         publisher.enqueueAuthorize(proposed, plan, decision.id());
         return Outcome.ok("AUTHORIZED");
@@ -171,6 +201,7 @@ public class ManifestEventHandler {
       case DENY -> {
         transition(proposed, RequestStatus.PLAN_REJECTED, "Denied by policy: " + decision.blockingViolations().stream().map(v -> v.policyId()).distinct().toList(), event.getEventId(), null, null, null);
         publisher.enqueueReject(proposed, plan.planId(), plan.planDigest(), decision.id(), "POLICY_DENIED", decision.blockingViolations());
+        requestPlans.mark(plan.planId(), RequestPlan.Status.DISCARDED, clock.instant());
         return Outcome.ok("REJECTED");
       }
       case REQUIRE_APPROVAL -> {
@@ -185,6 +216,29 @@ public class ManifestEventHandler {
     }
   }
 
+  /**
+   * A dry run ends with its report: no approval task, no authorization, no reservation. The plan is discarded at the
+   * Orchestrator either way. A denial is a rejection like any other; everything else is a completed dry run that
+   * carries the policy outcome.
+   */
+  private Outcome completeDryRun(ManifestRequest proposed, ProposedPlan plan, GovernanceDecision decision, String eventId) {
+    boolean denied = decision.type() == DecisionType.DENY;
+    String reason = switch (decision.type()) {
+      case DENY -> "Dry run: denied by policy: " + decision.blockingViolations().stream().map(v -> v.policyId()).distinct().toList();
+      case REQUIRE_APPROVAL -> "Dry run: approval would be required: " + decision.enforcedApprovals().stream().map(a -> a.policyId()).distinct().toList();
+      default -> "Dry run: the plan would be authorized";
+    };
+    transition(proposed, denied ? RequestStatus.PLAN_REJECTED : RequestStatus.DRY_RUN_COMPLETED, reason, eventId, null, null, null);
+    requests.reasonCode(proposed.id(), switch (decision.type()) {
+      case DENY -> "POLICY_DENIED_PLAN";
+      case REQUIRE_APPROVAL -> "PLAN_APPROVAL_REQUIRED";
+      default -> "PLAN_WOULD_BE_AUTHORIZED";
+    });
+    publisher.enqueueReject(proposed, plan.planId(), plan.planDigest(), decision.id(), "DRY_RUN", denied ? decision.blockingViolations() : List.of());
+    requestPlans.mark(plan.planId(), RequestPlan.Status.DISCARDED, clock.instant());
+    return Outcome.ok(denied ? "DRY_RUN_REJECTED" : "DRY_RUN_COMPLETED");
+  }
+
   private Outcome terminal(ManifestRequest request, ManifestEvent event, RequestStatus target, String reason) {
     if (!RequestLifecycle.canTransition(request.status(), target)) {
       log.warn("{} for request {} in state {} ignored (out of order)", event.getEventType(), request.id(), request.status());
@@ -195,6 +249,19 @@ public class ManifestEventHandler {
       return Outcome.ignored("PLAN_MISMATCH");
     }
     transition(request, target, reason, event.getEventId(), null, null, event.getStateVersion());
+    Instant now = clock.instant();
+    RequestPlan.Status planStatus = switch (target) {
+      case COMPLETED -> RequestPlan.Status.SUCCEEDED;
+      case FAILED -> RequestPlan.Status.PARTIALLY_FAILED;
+      case STALE_PLAN -> RequestPlan.Status.STALE;
+      default -> RequestPlan.Status.DISCARDED;
+    };
+    requestPlans.mark(event.getPlanId() == null ? request.planId() : event.getPlanId(), planStatus, now);
+    if (target == RequestStatus.COMPLETED || target == RequestStatus.FAILED) {
+      // What the backend confirmed, per action, exactly as reported.
+      artifacts.insert(request.id(), RequestArtifact.Type.EXECUTION_RESULT, ManifestEvent.class.getName(), event.getContractVersion(), 1,
+          Digests.sha256(AvroJson.encode(event)), AvroJson.encode(event), now);
+    }
     approvals.cancel(request.id(), "Request ended: " + target);
     reservations.release(request.id(), target.name());
     if (target == RequestStatus.COMPLETED || target == RequestStatus.FAILED) {

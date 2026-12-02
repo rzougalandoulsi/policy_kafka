@@ -43,7 +43,7 @@ public class ManifestCommandPublisher {
   public String enqueueSubmit(ManifestRequest request) {
     RepoDesired desired = ManifestMapper.toAvro(request.manifest());
     ManifestCommand cmd = base(request, ManifestCommandType.SUBMIT_MANIFEST, null, null, null)
-        .setPayload(SubmitManifestPayload.newBuilder().setManifest(desired).setManifestDigest(request.manifestDigest()).build())
+        .setPayload(SubmitManifestPayload.newBuilder().setManifest(desired).setManifestDigest(request.manifestDigest()).setDryRun(request.dryRun()).build())
         .build();
     return enqueue(cmd, request.id());
   }

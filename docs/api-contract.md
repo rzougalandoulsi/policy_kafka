@@ -79,6 +79,90 @@ Readable by the requester, members of the request's team, approvers, auditors an
 | `GET /api/v1/requests/{requestId}/decisions` | array of [GovernanceDecision](#governancedecision) |
 | `GET /api/v1/requests/{requestId}/plan` | [ProposedPlan](#proposedplan); 404 when no plan has been proposed |
 
+## API v2: asynchronous submission, dry run and cancellation
+
+Added on 2026-12-02 (ADR 0012). `/api/v1` keeps working unchanged; `/api/v2` is the contract of the target
+architecture. Both read and write the same requests. Authentication, roles and the error envelope are those of v1.
+
+### `POST /api/v2/manifests`: submit a manifest for `APPLY` or `DRY_RUN`
+
+The submission is stored (request, submission artifact, admission work item, in one transaction) and the call returns.
+Admission runs afterwards from the durable work item, so the policy outcome is never in the HTTP status.
+
+| | |
+|---|---|
+| Header `Idempotency-Key` | Required. 400 `IDEMPOTENCY_KEY_REQUIRED` when missing. |
+| 202 | Stored; body `Accepted`, header `Location`. Means receipt, not approval. |
+| 200 | The key was already used with the same team, repository, environment, manifest and mode: the original request. |
+| 409 `IDEMPOTENCY_CONFLICT` | The key was used with another manifest or another mode. |
+| 400 `MANIFEST_INVALID`, 403 `FORBIDDEN` | As in v1, before anything is stored. |
+
+Body:
+
+```json
+{
+  "mode": "APPLY",
+  "teamId": "team-a",
+  "repositoryId": "repo-orders",
+  "environment": "development",
+  "source": {"gitCommit": "0123abc"},
+  "manifest": {"resources": {"topics": [], "rbac": [], "identityPools": []}}
+}
+```
+
+`mode` defaults to `APPLY`. `manifest.resources` has the shape of the v1 `resources` object. `source.gitCommit` is kept
+as provenance only.
+
+A `DRY_RUN` request goes through admission, planning and plan evaluation, then ends. It never opens an approval, never
+produces an execution command and reserves no quota; the plan is discarded at the Orchestrator. A later apply is a new
+request with its own key.
+
+### `GET /api/v2/requests/{requestId}`: status
+
+Returns `RequestView`. `status` is one of the fifteen target statuses; `statusReasonCode` qualifies it.
+
+| `status` | Meaning | Internal status today |
+|---|---|---|
+| `RECEIVED` | Stored, admission not finished | `RECEIVED` |
+| `VALIDATING_MANIFEST` | Admission is being retried (`POLICY_EVALUATION_RETRY`) | `EVALUATION_ERROR` without a plan |
+| `WAITING_FOR_PLAN` | Planning command issued | `SUBMITTED` |
+| `VALIDATING_PLAN` | Plan received, evaluation in progress or being retried | `PLAN_PROPOSED`, `EVALUATION_ERROR` with a plan |
+| `PENDING_APPROVAL` | `MANIFEST_APPROVAL_REQUIRED` or `PLAN_APPROVAL_REQUIRED` | `PENDING_APPROVAL_STAGE1`, `PENDING_APPROVAL_STAGE2` |
+| `READY_FOR_EXECUTION` | Execution command issued | `PLAN_AUTHORIZED` |
+| `COMPLETED` | Confirmed success | `COMPLETED` |
+| `DRY_RUN_COMPLETED` | Report complete: `PLAN_WOULD_BE_AUTHORIZED`, `PLAN_APPROVAL_REQUIRED` or `MANIFEST_APPROVAL_REQUIRED` | `DRY_RUN_COMPLETED` |
+| `REJECTED` | `POLICY_DENIED_MANIFEST` or `POLICY_DENIED_PLAN`; also a denied dry run | `STAGE1_DENIED`, `PLAN_REJECTED` |
+| `FAILED` | `EXECUTION_FAILED`, `PLAN_STALE`, `BACKEND_REJECTED`, `POLICY_EVALUATION_UNAVAILABLE` | `FAILED`, `STALE_PLAN`, `REJECTED_BY_ORCHESTRATOR` |
+| `EXPIRED` | Approval deadline passed | `APPROVAL_EXPIRED` |
+| `CANCELLED` | `CANCELLED_BY_REQUESTER` | `CANCELLED` |
+
+`WAITING_FOR_CONTEXT`, `EXECUTING` and `RECOVERY_REQUIRED` are part of the model and are not produced yet: they need
+the context query, the execution-started event and the recovery worker (plan Phases 2b and 6). Until replanning is
+automatic a stale plan ends the request as `FAILED` with `PLAN_STALE`; nothing was dispatched in that case.
+
+### Other read operations
+
+| Endpoint | Returns |
+|---|---|
+| `GET /api/v2/requests/{id}/plans` | Every plan attempt, oldest first: `{id, attempt, externalPlanId, digest, manifestDigest, status, validUntil, createdAt, updatedAt}`. Plan status: `PROPOSED`, `STALE`, `EXPIRED`, `SUPERSEDED`, `DISCARDED`, `DISPATCHED`, `EXECUTING`, `SUCCEEDED`, `PARTIALLY_FAILED`, `FAILED`. |
+| `GET /api/v2/requests/{id}/plan` | The current plan: `{plan, stateVersion, actions[]}`. 404 before a plan exists. |
+| `GET /api/v2/requests/{id}/decisions` | As v1. |
+| `GET /api/v2/requests/{id}/findings` | Findings of the most recent evaluation: `{decisionId, stage, outcome, page, size, total, findings[]}`. Query: `page` (from 0), `size` (1 to 200, default 50), `policyId`, `disposition` (`BLOCKING`, `EXEMPTED`, `WARNING`). 404 before the first evaluation. |
+
+Read access follows v1: the requester, members of the team, approvers, auditors and administrators.
+
+### `POST /api/v2/requests/{requestId}/cancel`: cancel before execution
+
+Optional body `{"reason": "..."}`. Allowed for a caller who may submit for the request's team and environment, and for
+administrators. Returns the `RequestView`.
+
+| Response | When |
+|---|---|
+| 200 | Cancelled. Open approvals are cancelled, the quota reservation is released and a pending plan is discarded at the Orchestrator. Repeating the call returns 200. |
+| 409 `EXECUTION_ISSUED` | An execution command already exists. Its outcome is reported by the backend; a local status change could not recall it. |
+| 409 `REQUEST_CLOSED` | The request already ended. |
+| 409 `CONCURRENT_CHANGE` | The request moved while the call ran; read the status and decide again. |
+
 ## Approvals
 
 ### `GET /api/v1/approvals` — list approvals

@@ -56,6 +56,16 @@ public class ApiExceptionHandler {
     return ResponseEntity.status(HttpStatus.CONFLICT).body(new ApiError("IDEMPOTENCY_CONFLICT", e.getMessage(), Instant.now(), List.of(), Map.of("requestId", e.requestId())));
   }
 
+  @ExceptionHandler(SubmissionExceptions.MissingIdempotencyKeyException.class)
+  public ResponseEntity<ApiError> missingIdempotencyKey(SubmissionExceptions.MissingIdempotencyKeyException e) {
+    return ResponseEntity.badRequest().body(ApiError.of("IDEMPOTENCY_KEY_REQUIRED", e.getMessage()));
+  }
+
+  @ExceptionHandler(com.itland.governance.application.lifecycle.RequestCancellationService.NotCancellableException.class)
+  public ResponseEntity<ApiError> notCancellable(com.itland.governance.application.lifecycle.RequestCancellationService.NotCancellableException e) {
+    return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiError.of(e.code(), e.getMessage()));
+  }
+
   @ExceptionHandler(ApprovalService.ApprovalRuleException.class)
   public ResponseEntity<ApiError> approvalRule(ApprovalService.ApprovalRuleException e) {
     return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiError.of("APPROVAL_RULE", e.getMessage()));
