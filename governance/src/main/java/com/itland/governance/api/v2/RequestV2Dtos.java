@@ -71,7 +71,8 @@ public final class RequestV2Dtos {
   public record Finding(String policyId, String effect, String disposition, String message, String resourceType, String resourceName,
                         String exceptionId) {
     static Finding of(PolicyViolation v) {
-      String disposition = v.exempted() ? "EXEMPTED" : v.shadow() ? "WARNING" : "BLOCKING";
+      // Decisions recorded before contract 3.0 carry no disposition: derive the three the API knew then.
+      String disposition = v.disposition() != null ? v.disposition() : v.exempted() ? "EXEMPTED" : v.shadow() ? "WARNING" : "BLOCKING";
       return new Finding(v.policyId(), v.shadow() ? "WARN" : "DENY", disposition, v.message(), v.resourceType(), v.resourceName(), v.exceptionId());
     }
   }

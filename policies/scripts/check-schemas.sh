@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Contract checks (Workflow A step 7): every fixture input against contracts/input.schema.json, every decision output
-# against output.schema.json, the merged catalogue against catalog.schema.json and release manifests against
+# Contract checks (Workflow A step 7): every fixture input against contracts/v3/input.schema.json, every detection and
+# decision output against the v3 schemas, the merged catalogue against catalog.schema.json and release manifests against
 # release-manifest.schema.json. Needs the python package jsonschema; when it is missing a private virtualenv is
 # created under .tools/ with the pinned versions below (the workflows install the same pins).
 #   check-schemas.sh [--outputs DIR] [--release FILE]...
@@ -27,16 +27,18 @@ if ! "$PY" -c 'import jsonschema, rfc3339_validator' 2>/dev/null; then
 fi
 validate() { "$PY" scripts/lib/validate_json.py "$@"; }
 status=0
-echo ">> fixture inputs against contracts/input.schema.json"
-validate contracts/input.schema.json tests/fixtures/inputs/*.json || status=1
+echo ">> fixture inputs against contracts/v3/input.schema.json"
+validate contracts/v3/input.schema.json tests/fixtures/inputs/*.json || status=1
 if [ -z "$outputs" ]; then
   outputs=dist/fixture-outputs
   scripts/eval-fixtures.sh --out "$outputs" >/dev/null
 fi
-echo ">> decision outputs against contracts/output.schema.json"
-validate contracts/output.schema.json "$outputs"/*.json || status=1
-echo ">> expected decisions against contracts/output.schema.json"
-validate contracts/output.schema.json tests/fixtures/expected/*.json || status=1
+echo ">> decision outputs against contracts/v3/decision.schema.json"
+validate contracts/v3/decision.schema.json "$outputs"/*.json || status=1
+echo ">> detection outputs against contracts/v3/detection.schema.json"
+validate contracts/v3/detection.schema.json "$outputs"/detection/*.json || status=1
+echo ">> expected decisions against contracts/v3/decision.schema.json"
+validate contracts/v3/decision.schema.json tests/fixtures/expected/*.json || status=1
 echo ">> contract 3.0 worked examples against contracts/v3"
 for n in input detection decision; do
   validate "contracts/v3/$n.schema.json" "contracts/v3/examples/$n.json" || status=1

@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Evaluates every tests/fixtures/inputs/<name>.json through data.governance.core.decision with all six bundles loaded
-# and compares the result (without the runtime-only `revisions` map) to tests/fixtures/expected/<name>.json.
+# Evaluates every tests/fixtures/inputs/<name>.json through data.governance.core.evaluation (contract 3.0) with all six
+# bundles loaded and compares the final decision to tests/fixtures/expected/<name>.json. The detection document of the
+# same input is evaluated too and must report the same completeness.
 #   eval-fixtures.sh                    bundle sources under bundles/
 #   eval-fixtures.sh --artifacts DIR    the six built tarballs <name>-<revision>.tar.gz in DIR (relative to the repo root)
-#   eval-fixtures.sh --out DIR          also write each actual decision to DIR/<name>.json (schema checks read them)
+#   eval-fixtures.sh --out DIR          also write each decision to DIR/<name>.json and each detection document to
+#                                       DIR/detection/<name>.json (schema checks read them)
 #   eval-fixtures.sh --update           rewrite the expected files from the current sources (review the diff!)
-# Every fixture must evaluate with ready == true; an ERROR decision is a failure even when expected says so.
+# A fixture whose decision is undefined fails: with all six bundles loaded the document always exists.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 OPA=scripts/opa.sh
@@ -29,30 +31,38 @@ for b in $BUNDLES; do
     bundle_args+=(-b "bundles/$b")
   fi
 done
-[ -n "$out" ] && mkdir -p "$out"
+[ -n "$out" ] && mkdir -p "$out/detection"
 status=0
 count=0
 for f in tests/fixtures/inputs/*.json; do
   name=$(basename "$f" .json)
   count=$((count + 1))
-  raw=$($OPA eval "${bundle_args[@]}" -i "$f" --format=json 'data.governance.core.decision')
+  raw=$($OPA eval "${bundle_args[@]}" -i "$f" --format=json --strict-builtin-errors 'data.governance.core.evaluation')
   actual=$(python3 -c '
 import json, sys
 r = json.loads(sys.argv[1])
 if "errors" in r:
     sys.exit("opa eval failed: " + json.dumps(r["errors"]))
 try:
-    v = r["result"][0]["expressions"][0]["value"]
+    doc = r["result"][0]["expressions"][0]["value"]
+    v = doc[sys.argv[2]]
 except (KeyError, IndexError):
-    sys.exit("decision is undefined (are all six bundles loaded?)")
-v.pop("revisions", None)
+    sys.exit(sys.argv[2] + " is undefined (are all six bundles loaded?)")
 print(json.dumps(v, indent=2, sort_keys=True))
-' "$raw") || { echo "FAIL $name: $actual"; status=1; continue; }
-  [ -n "$out" ] && printf '%s\n' "$actual" > "$out/$name.json"
+' "$raw" decision) || { echo "FAIL $name: $actual"; status=1; continue; }
+  detection=$(python3 -c '
+import json, sys
+doc = json.loads(sys.argv[1])["result"][0]["expressions"][0]["value"]
+d, v = doc["decision"], doc["violations"]
+if d["evaluationComplete"] != v["evaluationComplete"] or d["missingContext"] != v["missingContext"]:
+    sys.exit("detection and decision disagree on completeness")
+print(json.dumps(v, indent=2, sort_keys=True))
+' "$raw") || { echo "FAIL $name: $detection"; status=1; continue; }
+  if [ -n "$out" ]; then printf '%s\n' "$actual" > "$out/$name.json"; printf '%s\n' "$detection" > "$out/detection/$name.json"; fi
   expected="tests/fixtures/expected/$name.json"
   if [ $update -eq 1 ]; then
     printf '%s\n' "$actual" > "$expected"
-    echo "updated $expected ($(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["decision"])' "$actual"))"
+    echo "updated $expected ($(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["outcome"])' "$actual"))"
     continue
   fi
   if [ ! -f "$expected" ]; then echo "FAIL $name: $expected missing (run with --update and review)"; status=1; continue; fi
@@ -60,13 +70,11 @@ print(json.dumps(v, indent=2, sort_keys=True))
 import difflib, json, sys
 actual = json.loads(sys.argv[1])
 expected = json.load(open(sys.argv[2]))
-if actual.get("ready") is not True or actual.get("decision") == "ERROR":
-    sys.exit("decision is " + str(actual.get("decision")) + ", ready=" + str(actual.get("ready")))
 if actual != expected:
     a = json.dumps(actual, indent=2, sort_keys=True).splitlines()
     e = json.dumps(expected, indent=2, sort_keys=True).splitlines()
     sys.exit("\n".join(difflib.unified_diff(e, a, "expected", "actual", lineterm="")))
-print(actual["decision"])
+print(actual["outcome"] + ("" if actual["evaluationComplete"] else " (incomplete)"))
 ' "$actual" "$expected" 2>&1); then
     echo "FAIL $name:"; echo "$verdict" | sed 's/^/    /'; status=1
   else

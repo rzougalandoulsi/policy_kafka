@@ -1,0 +1,25 @@
+{
+  "approvalRequirements": [],
+  "blockingFindings": [],
+  "contractVersion": 3,
+  "deferredChecks": [],
+  "evaluatedPolicyGroups": [
+    "core",
+    "manifests",
+    "naming",
+    "quotas",
+    "resources",
+    "changes"
+  ],
+  "evaluationComplete": false,
+  "exemptedFindings": [],
+  "missingContext": [
+    "facts.complete",
+    "partitions:development/team-a.seeded"
+  ],
+  "outcome": "DENY",
+  "proposedExemptionUpdates": [],
+  "satisfiedRequirements": [],
+  "shadowFindings": [],
+  "warnings": []
+}

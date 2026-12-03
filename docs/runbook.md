@@ -43,7 +43,7 @@ step by step, Artifactory layout, re-runs), `deploy/helm/governance/README.md` (
 ## Failure modes
 | Symptom | Cause | Action |
 |---|---|---|
-| 503 `POLICY_EVALUATION_UNAVAILABLE` | OPA down, no active release (local: nothing ACTIVE; release mode: release file missing or its id does not match its revisions), revision mismatch, `ready == false` | `GET /api/v1/admin/policy-releases/current` (`mode`, `source`, per-bundle match), OPA logs; clients retry with the same `Idempotency-Key`; release mode: see "Release mode operations" |
+| 503 `POLICY_EVALUATION_UNAVAILABLE` | OPA down, no active release (local: nothing ACTIVE; release mode: release file missing or its id does not match its revisions), revision mismatch, incomplete evaluation (a bundle, a policy parameter or a fact of the plan is missing: the decision's error message lists it, `policy_evaluation.error_code` is `EVALUATION_INCOMPLETE`), result contract not accepted, incoherent result | `GET /api/v1/admin/policy-releases/current` (`mode`, `source`, per-bundle match), OPA logs; clients retry with the same `Idempotency-Key`; release mode: see "Release mode operations" |
 | Request stuck in `SUBMITTED` | Orchestrator (or stand-in) down / outbox not relayed | `governance_outbox_pending`, Orchestrator logs |
 | Request `EVALUATION_ERROR` after PLAN_PROPOSED | stage 2 OPA failure; the `PROCESS_PLAN` work item retries with backoff (`governance.work.max-attempts`, v2 shows `VALIDATING_PLAN` with `POLICY_EVALUATION_RETRY`), then the event is quarantined and REJECT_PLAN is sent | fix OPA; resubmit |
 | `STALE_PLAN` | confirmed state moved while an approval was pending, or the Orchestrator refused the authorized plan as stale `governance.workflow.max-plan-attempts` times (before that limit a new plan is requested automatically: `REQUEST_REPLANNED` in the audit, reason code `PLAN_STALE_REPLANNING`) | resubmit the manifest (replan) |
@@ -200,21 +200,45 @@ then one":
 Proof of the mechanics without an Artifactory: `policies/tests/integration/publish-local.sh` step 5 and the rotation case
 of `deploy/helm/scripts/render-check.sh`.
 
+### Exceptions after the upgrade to explicit scopes
+Migration V14 turns every stored exception into a grant with a selector: a literal resource pattern becomes `EXACT`, a
+trailing `*` becomes `PREFIX`, a lone `*` becomes `ANY`. An exception whose pattern is any other glob has no equivalent
+selector: it is kept with status `PENDING` and a review note, and applies to nothing. After the upgrade:
+
+```sql
+SELECT id, team_id, policy_id, resource_pattern, expires_at, review_note FROM policy_exception WHERE status = 'PENDING';
+```
+
+For each row still needed, create the exact or prefix exceptions that cover the intended resources
+(`POST /api/v1/admin/exceptions`) and revoke the pending one (`POST /api/v1/admin/exceptions/{id}/revoke`). Until then
+the requests it used to let through are denied by the policy it covered.
+
 ### Contract major bump (input/output contract N to N+1)
 Core requires every bundle's `contract_version` major to equal its own, and a release is promoted as one set, so the
-six bundles move together; "domain bundles first" is not an option here. Order:
+six bundles move together; "domain bundles first" is not an option here.
+
+**When the queried documents keep their path** (a renamed or removed field), order:
 1. **Governance first.** `OpaInputAssembler` emits N+1, `OpaInputContractTest` validates against the N+1 schema in
    `contracts/opa/`, `governance.opa.supported-contract-majors` lists N and N+1. Deploy to every environment; the running
    bundles still declare N and stay accepted.
 2. **Policies second, in one release.** One pull request in the policy repository bumps `contract_version` in all six
-   bundles, updates `contracts/*.schema.json` and `contracts/CHANGELOG.md`, adapts rules, tests and fixtures
+   bundles, updates the schemas and `contracts/CHANGELOG.md`, adapts rules, tests and fixtures
    (`scripts/eval-fixtures.sh --update`, review the diff). Workflow A proves the composed set is `ready` and every
    fixture still evaluates; Workflow B publishes a candidate with six new revisions; Workflows C and D promote it
    environment by environment. Until the promotion reaches an environment, that environment keeps evaluating N.
 3. **Governance last.** Once every environment runs an N+1 release, drop N from `supported-contract-majors` in a later
-   Governance release. While the two code bases share one repository, `policies/scripts/check-contract-sync.sh` keeps
-   the two schema copies identical; after the extraction Governance pins a published contracts version
-   (`policies/docs/contract.md`).
+   Governance release.
+
+**The 2.0 to 3.0 move is different**: Governance 3.0 queries `governance.core.evaluation.violations` and `.decision`,
+which a 2.0 release does not have, and a 3.0 release no longer has `governance.core.decision`. There is no window in
+which both sides accept both. Per environment: promote the 3.0 policy release and deploy the Governance build that
+speaks 3.0 in the same change window (in release mode both arrive with one chart upgrade: the release ConfigMap and the
+image). Between the two, every evaluation is `ERROR` (503 on the synchronous API, retried by the work queue for
+requests in flight); nothing is authorized on a mixed pair. Plans proposed before the upgrade carry no stored facts
+and cannot be decided afterwards (`EVALUATION_INCOMPLETE`, missing `facts`): cancel and resubmit those requests.
+
+While the two code bases share one repository, `policies/scripts/check-contract-sync.sh` keeps the two schema copies
+identical; after the extraction Governance pins a published contracts version (`policies/docs/contract.md`).
 
 ## Approval workflow operations (ADR 0011)
 Approvals run on the embedded Flowable engine: definitions under `governance/src/main/resources/processes/`, state

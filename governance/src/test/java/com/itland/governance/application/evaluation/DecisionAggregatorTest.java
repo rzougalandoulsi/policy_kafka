@@ -1,100 +1,149 @@
 package com.itland.governance.application.evaluation;
 
-import com.itland.governance.domain.decision.DecisionType;
-import com.itland.governance.infrastructure.opa.OpaEvaluation;
+import com.itland.governance.application.evaluation.DecisionAggregator.ContractViolation;
+import com.itland.governance.application.evaluation.DecisionAggregator.SuppliedGrant;
+import com.itland.governance.domain.decision.EvaluationEvidence;
+import com.itland.governance.infrastructure.opa.OpaDocuments;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+/**
+ * OPA decides; Governance only checks that the final result is coherent with detection and with the grants it
+ * supplied. An incoherent result is a contract violation (recorded as a technical error), never an authorization.
+ */
 class DecisionAggregatorTest {
 
-  private static OpaEvaluation.Violation v(String id, String severity, boolean bypassable, boolean exempted, String exc) {
-    return new OpaEvaluation.Violation(id, severity, "m", "TOPIC", "t", bypassable, exempted, exc, "enforce");
+  static final List<String> BOTH = List.of("PRINCIPAL_EXCEPTION", "RESOURCE_LEGACY");
+
+  static OpaDocuments.Finding finding(String key, String effect, List<String> kinds, String enforcement) {
+    return new OpaDocuments.Finding(key, "POLICY_" + key.toUpperCase(), "1", "C", effect, kinds, "RESOURCE", "TOPIC:dev/" + key, "TOPIC", "dev/" + key,
+        null, "/name", null, null, enforcement, null, "message " + key, Map.of("resourceName", key));
   }
 
-  private static OpaEvaluation.Result result(String decision, List<OpaEvaluation.Violation> violations, List<OpaEvaluation.Approval> approvals) {
-    return new OpaEvaluation.Result(decision, violations, approvals, List.of(), List.of(), true, java.util.Map.of(), java.util.Map.of("core", "core-r1"), "2.0");
+  static OpaDocuments.Requirement requirement(String id, String... keys) {
+    return new OpaDocuments.Requirement(id, 1, List.of("governance-approver"), 1, false, 3600, new OpaDocuments.Target("PLAN", "m", "p"), List.of(keys), "m");
   }
 
-  @Test
-  void allowWhenNothingMatches() {
-    var agg = DecisionAggregator.aggregate(result("ALLOW", List.of(), List.of()), Set.of());
-    assertThat(agg.type()).isEqualTo(DecisionType.ALLOW);
-    assertThat(agg.consistentWithOpa()).isTrue();
+  static OpaDocuments.Detection detection(List<OpaDocuments.Finding> findings, List<OpaDocuments.Requirement> requirements) {
+    return new OpaDocuments.Detection(3, true, List.of("core"), findings, requirements, List.of(), List.of());
   }
 
-  @Test
-  void blockingViolationDenies() {
-    var agg = DecisionAggregator.aggregate(result("DENY", List.of(v("P", "DENY", true, false, null)), List.of()), Set.of());
-    assertThat(agg.type()).isEqualTo(DecisionType.DENY);
+  static OpaDocuments.Final result(String outcome, List<OpaDocuments.Finding> blocking, List<OpaDocuments.Grant> exempted,
+                                   List<OpaDocuments.Requirement> outstanding, List<OpaDocuments.Satisfied> satisfied,
+                                   List<OpaDocuments.Finding> shadow, List<OpaDocuments.Deferred> deferred) {
+    return new OpaDocuments.Final(3, true, List.of("core"), outcome, blocking, exempted, outstanding, satisfied, List.of(), shadow, List.of(), deferred, List.of());
   }
 
-  @Test
-  void exemptedBypassableViolationDoesNotBlock() {
-    var agg = DecisionAggregator.aggregate(result("ALLOW", List.of(v("P", "DENY", true, true, "exc-1")), List.of()), Set.of("exc-1"));
-    assertThat(agg.type()).isEqualTo(DecisionType.ALLOW);
-    assertThat(agg.appliedExceptions()).containsExactly("exc-1");
+  static String dispositionOf(List<EvaluationEvidence.Finding> findings, String key) {
+    return findings.stream().filter(f -> f.findingKey().equals(key)).findFirst().orElseThrow().disposition();
   }
 
   @Test
-  void exemptionIsIgnoredWhenExceptionWasNotResolvedByGovernance() {
-    var agg = DecisionAggregator.aggregate(result("ALLOW", List.of(v("P", "DENY", true, true, "exc-forged")), List.of()), Set.of("exc-1"));
-    assertThat(agg.type()).isEqualTo(DecisionType.DENY);
-    assertThat(agg.consistentWithOpa()).isFalse();
+  void everyFindingGetsItsDisposition() {
+    var blocked = finding("a", "DENY", BOTH, "enforce");
+    var exempted = finding("b", "DENY", BOTH, "enforce");
+    var shadow = finding("c", "DENY", BOTH, "shadow");
+    var approval = finding("d", "REQUIRE_APPROVAL", List.of(), "enforce");
+    var requirement = requirement("REQ", "d");
+    var findings = DecisionAggregator.validate("ACTION_PLAN", detection(List.of(blocked, exempted, shadow, approval), List.of(requirement)),
+        result("DENY", List.of(blocked), List.of(new OpaDocuments.Grant("b", "PRINCIPAL_EXCEPTION", "exc-1", 1L)), List.of(requirement), List.of(),
+            List.of(shadow), List.of()), List.of(new SuppliedGrant("PRINCIPAL_EXCEPTION", "exc-1", 1)));
+    assertThat(dispositionOf(findings, "a")).isEqualTo("BLOCKING");
+    assertThat(dispositionOf(findings, "b")).isEqualTo("EXEMPTED");
+    assertThat(dispositionOf(findings, "c")).isEqualTo("SHADOW");
+    assertThat(dispositionOf(findings, "d")).isEqualTo("APPROVAL_PENDING");
+    assertThat(findings).filteredOn(f -> f.findingKey().equals("b")).first()
+        .satisfies(f -> assertThat(f.grantId()).isEqualTo("exc-1"))
+        .satisfies(f -> assertThat(f.grantRevision()).isEqualTo(1L));
   }
 
   @Test
-  void hardDenyCanNeverBeExempted() {
-    var agg = DecisionAggregator.aggregate(result("DENY", List.of(v("ADMIN", "HARD_DENY", true, true, "exc-1")), List.of()), Set.of("exc-1"));
-    assertThat(agg.type()).isEqualTo(DecisionType.DENY);
-    assertThat(agg.violations().get(0).exempted()).isFalse();
-    assertThat(agg.violations().get(0).bypassable()).isFalse();
+  void satisfiedRequirementNamesItsApprovalCase() {
+    var approval = finding("d", "REQUIRE_APPROVAL", List.of(), "enforce");
+    var findings = DecisionAggregator.validate("ACTION_PLAN", detection(List.of(approval), List.of(requirement("REQ", "d"))),
+        result("ALLOW", List.of(), List.of(), List.of(), List.of(new OpaDocuments.Satisfied("REQ", "case-1")), List.of(), List.of()), List.of());
+    assertThat(findings.get(0).disposition()).isEqualTo("APPROVAL_SATISFIED");
+    assertThat(findings.get(0).approvalCaseId()).isEqualTo("case-1");
   }
 
   @Test
-  void approvalRequiredOnlyWithoutBlockingViolations() {
-    var approval = new OpaEvaluation.Approval("A", "m", "TOPIC", "t", "enforce");
-    assertThat(DecisionAggregator.aggregate(result("REQUIRE_APPROVAL", List.of(), List.of(approval)), Set.of()).type()).isEqualTo(DecisionType.REQUIRE_APPROVAL);
-    assertThat(DecisionAggregator.aggregate(result("DENY", List.of(v("P", "DENY", true, false, null)), List.of(approval)), Set.of()).type()).isEqualTo(DecisionType.DENY);
+  void aFindingThatDisappearsFromTheFinalResultIsAViolation() {
+    var denied = finding("a", "DENY", BOTH, "enforce");
+    assertThatThrownBy(() -> DecisionAggregator.validate("ACTION_PLAN", detection(List.of(denied), List.of()),
+        result("ALLOW", List.of(), List.of(), List.of(), List.of(), List.of(), List.of()), List.of()))
+        .isInstanceOf(ContractViolation.class).hasMessageContaining("missing from the final result");
   }
 
   @Test
-  void violationsAreSortedDeterministically() {
-    var agg = DecisionAggregator.aggregate(result("DENY", List.of(
-        new OpaEvaluation.Violation("Z", "DENY", "m", "TOPIC", "b", true, false, null, "enforce"),
-        new OpaEvaluation.Violation("A", "DENY", "m", "TOPIC", "z", true, false, null, "enforce"),
-        new OpaEvaluation.Violation("A", "DENY", "m", "TOPIC", "a", true, false, null, "enforce")), List.of()), Set.of());
-    assertThat(agg.violations()).extracting(x -> x.policyId() + "/" + x.resourceName()).containsExactly("A/a", "A/z", "Z/b");
+  void admissionMayDeferAFindingToThePlanStage() {
+    var denied = finding("a", "DENY", BOTH, "enforce");
+    var deferred = List.of(new OpaDocuments.Deferred("POLICY_A", "legacy exemption candidate"));
+    var findings = DecisionAggregator.validate("MANIFEST", detection(List.of(denied), List.of()),
+        result("ALLOW", List.of(), List.of(), List.of(), List.of(), List.of(), deferred), List.of());
+    assertThat(findings.get(0).disposition()).isEqualTo("DEFERRED");
+    // The plan stage never defers.
+    assertThatThrownBy(() -> DecisionAggregator.validate("ACTION_PLAN", detection(List.of(denied), List.of()),
+        result("ALLOW", List.of(), List.of(), List.of(), List.of(), List.of(), deferred), List.of())).isInstanceOf(ContractViolation.class);
   }
 
   @Test
-  void shadowViolationIsRecordedButNeverBlocks() {
-    var shadow = new OpaEvaluation.Violation("P", "DENY", "m", "TOPIC", "t", true, false, null, "shadow");
-    var agg = DecisionAggregator.aggregate(result("ALLOW", List.of(shadow), List.of()), Set.of());
-    assertThat(agg.type()).isEqualTo(DecisionType.ALLOW);
-    assertThat(agg.consistentWithOpa()).isTrue();
-    assertThat(agg.violations()).singleElement().satisfies(v -> {
-      assertThat(v.shadow()).isTrue();
-      assertThat(v.blocking()).isFalse();
-    });
+  void anExemptionMustNameAGrantGovernanceSuppliedAndAKindTheFindingAccepts() {
+    var denied = finding("a", "DENY", List.of("PRINCIPAL_EXCEPTION"), "enforce");
+    var hard = finding("h", "DENY", List.of(), "enforce");
+    var supplied = List.of(new SuppliedGrant("PRINCIPAL_EXCEPTION", "exc-1", 1));
+    assertThatThrownBy(() -> DecisionAggregator.validate("MANIFEST", detection(List.of(denied), List.of()),
+        result("ALLOW", List.of(), List.of(new OpaDocuments.Grant("a", "PRINCIPAL_EXCEPTION", "exc-forged", 1L)), List.of(), List.of(), List.of(), List.of()), supplied))
+        .isInstanceOf(ContractViolation.class).hasMessageContaining("did not supply");
+    assertThatThrownBy(() -> DecisionAggregator.validate("MANIFEST", detection(List.of(denied), List.of()),
+        result("ALLOW", List.of(), List.of(new OpaDocuments.Grant("a", "PRINCIPAL_EXCEPTION", "exc-1", 2L)), List.of(), List.of(), List.of(), List.of()), supplied))
+        .isInstanceOf(ContractViolation.class).hasMessageContaining("did not supply");
+    assertThatThrownBy(() -> DecisionAggregator.validate("MANIFEST", detection(List.of(denied), List.of()),
+        result("ALLOW", List.of(), List.of(new OpaDocuments.Grant("a", "RESOURCE_LEGACY", "exc-1", 1L)), List.of(), List.of(), List.of(), List.of()), supplied))
+        .isInstanceOf(ContractViolation.class).hasMessageContaining("does not accept");
+    assertThatThrownBy(() -> DecisionAggregator.validate("MANIFEST", detection(List.of(hard), List.of()),
+        result("ALLOW", List.of(), List.of(new OpaDocuments.Grant("h", "PRINCIPAL_EXCEPTION", "exc-1", 1L)), List.of(), List.of(), List.of(), List.of()), supplied))
+        .isInstanceOf(ContractViolation.class).hasMessageContaining("does not accept");
   }
 
   @Test
-  void shadowApprovalDoesNotRequireApproval() {
-    var shadow = new OpaEvaluation.Approval("A", "m", "TOPIC", "t", "shadow");
-    var enforced = new OpaEvaluation.Approval("B", "m", "TOPIC", "t", null);
-    assertThat(DecisionAggregator.aggregate(result("ALLOW", List.of(), List.of(shadow)), Set.of()).type()).isEqualTo(DecisionType.ALLOW);
-    var agg = DecisionAggregator.aggregate(result("REQUIRE_APPROVAL", List.of(), List.of(shadow, enforced)), Set.of());
-    assertThat(agg.type()).isEqualTo(DecisionType.REQUIRE_APPROVAL);
-    assertThat(agg.approvals()).extracting(a -> a.enforcement()).containsExactly("shadow", "enforce");
+  void theOutcomeMustMatchTheLists() {
+    var denied = finding("a", "DENY", BOTH, "enforce");
+    var approval = finding("d", "REQUIRE_APPROVAL", List.of(), "enforce");
+    var requirement = requirement("REQ", "d");
+    assertThatThrownBy(() -> DecisionAggregator.validate("ACTION_PLAN", detection(List.of(denied), List.of()),
+        result("ALLOW", List.of(denied), List.of(), List.of(), List.of(), List.of(), List.of()), List.of()))
+        .isInstanceOf(ContractViolation.class).hasMessageContaining("contradicts");
+    assertThatThrownBy(() -> DecisionAggregator.validate("ACTION_PLAN", detection(List.of(approval), List.of(requirement)),
+        result("ALLOW", List.of(), List.of(), List.of(requirement), List.of(), List.of(), List.of()), List.of()))
+        .isInstanceOf(ContractViolation.class).hasMessageContaining("contradicts");
+    assertThatThrownBy(() -> DecisionAggregator.validate("ACTION_PLAN", detection(List.of(), List.of()),
+        result("DENY", List.of(), List.of(), List.of(), List.of(), List.of(), List.of()), List.of()))
+        .isInstanceOf(ContractViolation.class).hasMessageContaining("contradicts");
+    assertThatThrownBy(() -> DecisionAggregator.validate("ACTION_PLAN", detection(List.of(), List.of()),
+        result("MAYBE", List.of(), List.of(), List.of(), List.of(), List.of(), List.of()), List.of())).isInstanceOf(ContractViolation.class);
   }
 
   @Test
-  void missingEnforcementMeansEnforced() {
-    var legacy = new OpaEvaluation.Violation("P", "DENY", "m", "TOPIC", "t", true, false, null, null);
-    assertThat(DecisionAggregator.aggregate(result("DENY", List.of(legacy), List.of()), Set.of()).type()).isEqualTo(DecisionType.DENY);
+  void theFinalResultCannotIntroduceFindingsOrRequirements() {
+    var unknown = finding("x", "DENY", BOTH, "enforce");
+    assertThatThrownBy(() -> DecisionAggregator.validate("ACTION_PLAN", detection(List.of(), List.of()),
+        result("DENY", List.of(unknown), List.of(), List.of(), List.of(), List.of(), List.of()), List.of()))
+        .isInstanceOf(ContractViolation.class).hasMessageContaining("did not report");
+    assertThatThrownBy(() -> DecisionAggregator.validate("ACTION_PLAN", detection(List.of(), List.of()),
+        result("REQUIRE_APPROVAL", List.of(), List.of(), List.of(requirement("REQ")), List.of(), List.of(), List.of()), List.of()))
+        .isInstanceOf(ContractViolation.class).hasMessageContaining("did not report");
+  }
+
+  @Test
+  void duplicateFindingKeysAreRefused() {
+    var a = finding("a", "DENY", BOTH, "enforce");
+    assertThatThrownBy(() -> DecisionAggregator.validate("ACTION_PLAN", detection(List.of(a, a), List.of()),
+        result("DENY", List.of(a), List.of(), List.of(), List.of(), List.of(), List.of()), List.of()))
+        .isInstanceOf(ContractViolation.class).hasMessageContaining("not unique");
   }
 }

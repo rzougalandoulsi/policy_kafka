@@ -1,30 +1,76 @@
 {
-  "appliedExceptions": [],
-  "approvals": [],
-  "bundles": {
-    "changes": "2.0",
-    "manifests": "2.0",
-    "naming": "2.0",
-    "quotas": "2.0",
-    "resources": "2.0"
-  },
-  "contractVersion": "2.0",
-  "decision": "DENY",
-  "matchedPolicies": [
-    "AUTHORIZED_PREFIX_REQUIRED"
-  ],
-  "ready": true,
-  "violations": [
+  "approvalRequirements": [],
+  "blockingFindings": [
     {
-      "bypassable": true,
+      "actionId": null,
+      "constraintKey": "AUTHORIZED_PREFIX",
+      "details": {
+        "confirmed": null,
+        "legacyStrategy": "PRESERVE_EXACT",
+        "proposed": "payments.orders",
+        "resourceName": "payments.orders"
+      },
+      "effect": "DENY",
       "enforcement": "enforce",
-      "exceptionId": null,
-      "exempted": false,
-      "message": "topic 'other.events' must start with an authorised prefix of team 'team-a' (team-a.)",
+      "findingKey": "AUTHORIZED_PREFIX_REQUIRED:AUTHORIZED_PREFIX:MANIFEST:TOPIC:development/payments.orders:-:/name:-:-",
+      "grantKindsAccepted": [
+        "PRINCIPAL_EXCEPTION",
+        "RESOURCE_LEGACY"
+      ],
+      "incarnationId": null,
+      "message": "topic 'payments.orders' must start with an authorised prefix of team 'team-a' (team-a.)",
+      "messageCode": "AUTHORIZED_PREFIX_REQUIRED",
+      "operation": null,
       "policyId": "AUTHORIZED_PREFIX_REQUIRED",
-      "resourceName": "other.events",
+      "policySemanticsVersion": "1",
+      "propertyPath": "/name",
+      "resourceKey": "development/payments.orders",
       "resourceType": "TOPIC",
-      "severity": "DENY"
+      "subjectKey": "TOPIC:development/payments.orders",
+      "subjectKind": "RESOURCE"
     }
-  ]
+  ],
+  "contractVersion": 3,
+  "deferredChecks": [
+    {
+      "policyId": "HIGH_IMPACT_CHANGE_REQUIRES_APPROVAL",
+      "reason": "needs the proposed plan; evaluated at ACTION_PLAN"
+    },
+    {
+      "policyId": "IDENTITY_POOL_DELETE_RESTRICTED",
+      "reason": "needs the proposed plan; evaluated at ACTION_PLAN"
+    },
+    {
+      "policyId": "MAX_PARTITIONS_PER_PLAN",
+      "reason": "needs the proposed plan; evaluated at ACTION_PLAN"
+    },
+    {
+      "policyId": "PROD_TOPIC_DELETE_REQUIRES_APPROVAL",
+      "reason": "needs the proposed plan; evaluated at ACTION_PLAN"
+    },
+    {
+      "policyId": "RBAC_REVOKE_RESTRICTED",
+      "reason": "needs the proposed plan; evaluated at ACTION_PLAN"
+    },
+    {
+      "policyId": "TOPIC_DELETE_RESTRICTED",
+      "reason": "needs the proposed plan; evaluated at ACTION_PLAN"
+    }
+  ],
+  "evaluatedPolicyGroups": [
+    "core",
+    "manifests",
+    "naming",
+    "quotas",
+    "resources",
+    "changes"
+  ],
+  "evaluationComplete": true,
+  "exemptedFindings": [],
+  "missingContext": [],
+  "outcome": "DENY",
+  "proposedExemptionUpdates": [],
+  "satisfiedRequirements": [],
+  "shadowFindings": [],
+  "warnings": []
 }

@@ -2,42 +2,72 @@ package governance.quotas
 
 import data.governance.quotas.lib as h
 
-# Team-level quotas over projected usage (input contract 2.0). Governance supplies usage.current (confirmed state of
-# every repository of the team in this environment), usage.reserved (other authorised plans still in flight) and
-# usage.delta (what this request adds: the declared manifest at stage REQUEST, the planned actions at ACTION_PLAN).
-# Admission is serialised per team by Governance (row lock on the team configuration) so two concurrent plans cannot
-# both pass this check against the same free capacity.
+# Team quotas (input contract 3.0). Governance supplies the effective limit of every metric
+# (configuration.quotas[metric]); the usage facts say what the team consumes before the change, after it, and at the
+# worst moment of its execution (removals are not credited before they are confirmed). A metric without a limit is not
+# checked; a limit without usage facts is missing context at the plan stage, never an unlimited quota.
 
-# TEAM_QUOTA_EXCEEDED: projected usage of a quota key must not exceed team.quotas[key] (bypassable).
-violations contains h.violation("TEAM_QUOTA_EXCEEDED", "DENY", msg, "QUOTA", key, true) if {
-	some key, quota in object.get(input.team, "quotas", {})
-	projected := h.projected(key)
-	projected > quota
-	msg := sprintf("team '%s' would use %v %s but its quota is %v (%v confirmed, %v reserved by other plans, %v from this change)", [
-		h.team_id, projected, key, quota,
-		h.usage_value("current", key), h.usage_value("reserved", key), h.usage_value("delta", key),
-	])
+# TEAM_QUOTA_EXCEEDED
+violations contains h.finding({
+	"policyId": "TEAM_QUOTA_EXCEEDED",
+	"constraintKey": metric,
+	"subjectKind": "TEAM_QUOTA",
+	"subjectKey": sprintf("%s:%s:%s", [h.team_id, metric, q.scope]),
+	"resourceType": "QUOTA",
+	"grantKinds": h.ordinary_grant_kind,
+	"message": sprintf("team '%s' would use %v %s but its quota is %v (%v before this change, %v after, %v at the peak of its execution)", [
+		h.team_id, worst, metric, q.limit, u.before, u.after, u.executionPeak,
+	]),
+	"details": {"resourceName": metric, "limit": q.limit, "scope": q.scope, "before": u.before, "after": u.after, "executionPeak": u.executionPeak},
+}) if {
+	some metric, q in input.configuration.quotas
+	u := input.facts.usage[metric]
+	worst := max([u.after, u.executionPeak])
+	worst > q.limit
 }
 
-# MAX_PARTITIONS_PER_PLAN: sum of partitions created by one plan (bypassable)
-violations contains h.violation("MAX_PARTITIONS_PER_PLAN", "DENY", msg, "PLAN", input.plan.planId, true) if {
+# Partitions a topic action adds: all of them for a creation, the increase for an update.
+added(a) := after - before if {
+	a.resource.type == "TOPIC"
+	a.operation in {"CREATE", "UPDATE"}
+	after := h.number(h.fact(a, "after", "partitions"))
+	after != null
+	before := confirmed_partitions(a)
+	after > before
+}
+
+confirmed_partitions(a) := n if {
+	n := h.number(h.fact(a, "before", "partitions"))
+	n != null
+} else := 0
+
+# MAX_PARTITIONS_PER_PLAN: partitions added by one plan
+violations contains h.finding({
+	"policyId": "MAX_PARTITIONS_PER_PLAN",
+	"constraintKey": "MAX_PARTITIONS_PER_PLAN",
+	"subjectKind": "REPOSITORY",
+	"subjectKey": input.request.repositoryId,
+	"resourceType": "PLAN",
+	"grantKinds": h.ordinary_grant_kind,
+	"message": sprintf("plan creates %d partitions, maximum is %d", [total, h.limit("maxPartitionsPerPlan")]),
+	"details": {"resourceName": input.plan.id, "proposed": total, "limit": h.limit("maxPartitionsPerPlan")},
+}) if {
 	h.stage_plan
-	total := sum([p |
-		some a in input.actions
-		a.actionType == "TOPIC_CREATE"
-		p := to_number(object.get(a.payload, "partitions", "0"))
-	])
+	total := sum([added(a) | some a in h.actions])
 	total > h.limit("maxPartitionsPerPlan")
-	msg := sprintf("plan creates %d partitions, maximum is %d", [total, h.limit("maxPartitionsPerPlan")])
 }
 
 # ---- bundle contract
 
-contract_version := "2.0"
+contract_version := "3.0"
 
-approvals := set()
+approval_requirements := set()
+
+deferred_checks := h.deferred(catalog)
+
+missing_context := h.missing_parameters([["limits", "maxPartitionsPerPlan"]])
 
 catalog := [
-	{"policyId": "TEAM_QUOTA_EXCEEDED", "bundle": "quotas", "kind": "VIOLATION", "section": "limits", "severity": "DENY", "bypassable": true, "stages": ["REQUEST", "ACTION_PLAN"], "resourceType": "QUOTA", "description": "Projected team usage (confirmed + reserved + this change) must stay within the team's quotas (team configuration)."},
-	{"policyId": "MAX_PARTITIONS_PER_PLAN", "bundle": "quotas", "kind": "VIOLATION", "section": "limits", "severity": "DENY", "bypassable": true, "stages": ["ACTION_PLAN"], "resourceType": "PLAN", "description": "One plan may create at most limits.maxPartitionsPerPlan partitions in total."},
+	{"policyId": "TEAM_QUOTA_EXCEEDED", "bundle": "quotas", "kind": "VIOLATION", "section": "limits", "severity": "DENY", "bypassable": true, "stages": ["MANIFEST", "ACTION_PLAN"], "resourceType": "QUOTA", "semanticsVersion": "1", "constraintKey": "*", "acceptedGrantKinds": ["PRINCIPAL_EXCEPTION"], "legacyComparisonStrategy": "NOT_EXEMPTABLE", "evaluationScope": "TEAM", "description": "Team usage after the change, and at the peak of its execution, must stay within the team's quota for every limited metric."},
+	{"policyId": "MAX_PARTITIONS_PER_PLAN", "bundle": "quotas", "kind": "VIOLATION", "section": "limits", "severity": "DENY", "bypassable": true, "stages": ["ACTION_PLAN"], "resourceType": "PLAN", "semanticsVersion": "1", "constraintKey": "MAX_PARTITIONS_PER_PLAN", "acceptedGrantKinds": ["PRINCIPAL_EXCEPTION"], "legacyComparisonStrategy": "NOT_EXEMPTABLE", "evaluationScope": "PLAN", "description": "One plan may add at most limits.maxPartitionsPerPlan partitions in total."},
 ]

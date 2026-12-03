@@ -82,6 +82,7 @@ public class ManifestEventHandler {
   private final com.itland.governance.application.usage.UsageProjector usageProjector;
   private final int maxPlanAttempts;
   private final com.itland.governance.application.teams.TeamRegistrationService registrations;
+  private final com.itland.governance.application.exceptions.GrantFreshnessGuard grantGuard;
 
   public ManifestEventHandler(ManifestRequestRepository requests, ProposedPlanRepository plans, DecisionRepository decisions,
                               PolicyEvaluationService evaluation, ApprovalWorkflowService approvals, ManifestCommandPublisher publisher,
@@ -89,8 +90,10 @@ public class ManifestEventHandler {
                               RequestArtifactRepository artifacts, RequestPlanRepository requestPlans, Json json,
                               com.itland.governance.application.usage.UsageProjector usageProjector,
                               com.itland.governance.configuration.GovernanceProperties properties,
-                              com.itland.governance.application.teams.TeamRegistrationService registrations) {
+                              com.itland.governance.application.teams.TeamRegistrationService registrations,
+                              com.itland.governance.application.exceptions.GrantFreshnessGuard grantGuard) {
     this.registrations = registrations;
+    this.grantGuard = grantGuard;
     this.usageProjector = usageProjector;
     this.maxPlanAttempts = properties.workflow().maxPlanAttempts();
     this.requests = requests;
@@ -224,7 +227,11 @@ public class ManifestEventHandler {
       return finished(Outcome.ignored("OUT_OF_ORDER"));
     }
     List<PlannedAction> actions = payload.getActions();
-    String expectedDigest = Digests.planDigest(actions, payload.getManifestDigest(), event.getStateVersion() == null ? 0 : event.getStateVersion());
+    // The canonicalization version says which digest the Orchestrator computed; version 2 covers operation, identity,
+    // incarnation, dependencies and the state token as well.
+    String expectedDigest = payload.getCanonicalizationVersion() >= Digests.CANONICALIZATION_V2
+        ? Digests.planDigestV2(actions, payload.getManifestDigest(), payload.getStateToken())
+        : Digests.planDigest(actions, payload.getManifestDigest(), event.getStateVersion() == null ? 0 : event.getStateVersion());
     if (!payload.getManifestDigest().equals(request.manifestDigest()) || !expectedDigest.equals(event.getPlanDigest())) {
       log.error("Plan {} for request {} fails integrity checks (manifest or plan digest mismatch)", event.getPlanId(), request.id());
       transition(request, RequestStatus.PLAN_REJECTED, "Plan integrity check failed", event.getEventId(), event.getPlanId(), event.getPlanDigest(), event.getStateVersion());
@@ -234,8 +241,9 @@ public class ManifestEventHandler {
     }
     ProposedPlan plan = new ProposedPlan(event.getPlanId(), request.id(), event.getPlanDigest(), payload.getManifestDigest(),
         event.getStateVersion() == null ? 0 : event.getStateVersion(),
-        actions.stream().map(a -> new ProposedPlan.PlannedActionView(a.getActionId(), a.getResourceType(), a.getResourceName(), a.getActionType(), a.getPayload())).toList(),
-        event.getEventId(), clock.instant());
+        actions.stream().map(a -> new ProposedPlan.PlannedActionView(a.getActionId(), a.getResourceType(), a.getResourceName(), a.getActionType(), a.getPayload(),
+            a.getOperation(), a.getResourceKey(), a.getIncarnationId(), a.getDependsOn())).toList(),
+        event.getEventId(), clock.instant(), PlanFactsMapper.toMap(payload.getFacts(), json), payload.getStateToken());
     plans.upsert(plan);
     Instant now = clock.instant();
     if (requestPlans.findByExternalId(plan.planId()).isEmpty()) {
@@ -289,6 +297,11 @@ public class ManifestEventHandler {
       // the caller evaluates again. Nothing else is recorded, as before when the whole attempt rolled back.
       requests.reasonCode(proposed.id(), "POLICY_EVALUATION_RETRY");
       return Outcome.ok("EVALUATION_ERROR");
+    }
+    // A grant that lifted a finding and was revoked, changed or expired since the evaluation invalidates the decision.
+    java.util.Optional<String> stale = grantGuard.firstStale(decision, clock.instant());
+    if (stale.isPresent()) {
+      throw new RetryableException("Grant " + stale.get() + " changed during the evaluation of plan " + plan.planId());
     }
     requests.reasonCode(proposed.id(), null);
     decisions.insert(decision);

@@ -1,28 +1,229 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://itland.com/governance/opa/catalog/2.0",
-  "title": "Governance policy catalogue entry, contract 2.0",
-  "description": "Shape of every entry of data.governance.core.policy_catalog (the concatenation of each bundle's catalog). Governance serves it through GET /api/v1/admin/policies and the admin console offers only bypassable policies in the exception form.",
+  "$id": "https://itland.com/governance/opa/catalog/3.0",
+  "title": "Governance policy catalogue entry, contract 3.0",
+  "description": "Shape of every entry of data.governance.core.policy_catalog (the concatenation of each bundle's catalog). Governance serves it through GET /api/v1/admin/policies. Grant eligibility is defined here, by the policy release: acceptedGrantKinds is the superset for the policy and the rule narrows it per operation (a CREATE never accepts RESOURCE_LEGACY). bypassable is kept for the admin console and equals 'accepts at least one grant kind'.",
   "type": "array",
   "items": {
     "type": "object",
     "additionalProperties": false,
-    "required": ["policyId", "bundle", "kind", "section", "severity", "bypassable", "stages", "resourceType", "description"],
+    "required": [
+      "policyId",
+      "bundle",
+      "kind",
+      "section",
+      "severity",
+      "bypassable",
+      "stages",
+      "resourceType",
+      "semanticsVersion",
+      "constraintKey",
+      "acceptedGrantKinds",
+      "legacyComparisonStrategy",
+      "evaluationScope",
+      "description"
+    ],
     "properties": {
-      "policyId": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]{2,63}$"},
-      "bundle": {"type": "string", "enum": ["core", "manifests", "naming", "quotas", "resources", "changes"]},
-      "kind": {"type": "string", "enum": ["VIOLATION", "APPROVAL"]},
-      "section": {"type": "string", "enum": ["naming", "rbac", "limits", "destructive", "approvals", "manifests"]},
-      "severity": {"type": "string", "enum": ["DENY", "HARD_DENY", "REQUIRE_APPROVAL"]},
-      "bypassable": {"type": "boolean"},
-      "stages": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "enum": ["REQUEST", "ACTION_PLAN"]}},
-      "resourceType": {"type": "string", "minLength": 1},
-      "description": {"type": "string", "minLength": 1}
+      "policyId": {
+        "type": "string",
+        "pattern": "^[A-Z][A-Z0-9_]{2,63}$"
+      },
+      "bundle": {
+        "type": "string",
+        "enum": [
+          "core",
+          "manifests",
+          "naming",
+          "quotas",
+          "resources",
+          "changes"
+        ]
+      },
+      "kind": {
+        "type": "string",
+        "enum": [
+          "VIOLATION",
+          "APPROVAL"
+        ]
+      },
+      "section": {
+        "type": "string",
+        "enum": [
+          "naming",
+          "rbac",
+          "limits",
+          "destructive",
+          "approvals",
+          "manifests",
+          "teams"
+        ]
+      },
+      "severity": {
+        "type": "string",
+        "enum": [
+          "DENY",
+          "HARD_DENY",
+          "REQUIRE_APPROVAL"
+        ]
+      },
+      "bypassable": {
+        "type": "boolean"
+      },
+      "stages": {
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "enum": [
+            "MANIFEST",
+            "ACTION_PLAN"
+          ]
+        }
+      },
+      "resourceType": {
+        "type": "string",
+        "minLength": 1
+      },
+      "semanticsVersion": {
+        "type": "string",
+        "minLength": 1
+      },
+      "constraintKey": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Constraint identity used in findings; '*' when the policy has one constraint per subject (a quota metric)."
+      },
+      "acceptedGrantKinds": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "enum": [
+            "PRINCIPAL_EXCEPTION",
+            "RESOURCE_LEGACY"
+          ]
+        }
+      },
+      "legacyComparisonStrategy": {
+        "type": "string",
+        "enum": [
+          "PRESERVE_EXACT",
+          "MAXIMUM_BOUND",
+          "MINIMUM_BOUND",
+          "PERMISSION_SUBSET",
+          "NOT_EXEMPTABLE"
+        ]
+      },
+      "evaluationScope": {
+        "type": "string",
+        "enum": [
+          "RESOURCE",
+          "MANIFEST",
+          "PLAN",
+          "TEAM",
+          "REPOSITORY"
+        ]
+      },
+      "description": {
+        "type": "string",
+        "minLength": 1
+      }
     },
     "allOf": [
-      {"if": {"properties": {"severity": {"const": "HARD_DENY"}}}, "then": {"properties": {"bypassable": {"const": false}}}},
-      {"if": {"properties": {"kind": {"const": "APPROVAL"}}}, "then": {"properties": {"bypassable": {"const": false}, "severity": {"const": "REQUIRE_APPROVAL"}}}},
-      {"if": {"properties": {"kind": {"const": "VIOLATION"}}}, "then": {"properties": {"severity": {"enum": ["DENY", "HARD_DENY"]}}}}
+      {
+        "if": {
+          "properties": {
+            "severity": {
+              "const": "HARD_DENY"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "bypassable": {
+              "const": false
+            },
+            "acceptedGrantKinds": {
+              "maxItems": 0
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "kind": {
+              "const": "APPROVAL"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "bypassable": {
+              "const": false
+            },
+            "severity": {
+              "const": "REQUIRE_APPROVAL"
+            },
+            "acceptedGrantKinds": {
+              "maxItems": 0
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "kind": {
+              "const": "VIOLATION"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "severity": {
+              "enum": [
+                "DENY",
+                "HARD_DENY"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "acceptedGrantKinds": {
+              "contains": {
+                "const": "RESOURCE_LEGACY"
+              }
+            }
+          },
+          "required": [
+            "acceptedGrantKinds"
+          ]
+        },
+        "then": {
+          "properties": {
+            "legacyComparisonStrategy": {
+              "enum": [
+                "PRESERVE_EXACT",
+                "MAXIMUM_BOUND",
+                "MINIMUM_BOUND",
+                "PERMISSION_SUBSET"
+              ]
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "legacyComparisonStrategy": {
+              "const": "NOT_EXEMPTABLE"
+            }
+          }
+        }
+      }
     ]
   }
 }

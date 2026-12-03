@@ -35,7 +35,8 @@ public record GovernanceProperties(
 
   public record Opa(
       String url,
-      @DefaultValue("/v1/data/governance/core/decision") String decisionPath,
+      /** Package of the two evaluation documents; the client appends /violations (detection) and /decision (final). */
+      @DefaultValue("/v1/data/governance/core/evaluation") String evaluationPath,
       @DefaultValue("/v1/data/governance/core/policy_catalog") String catalogPath,
       @DefaultValue("/v1/data/governance/core/ready") String readyPath,
       /** Bundle names of the policy release OPA must run; every decision verifies all of their revisions. */
@@ -47,10 +48,10 @@ public record GovernanceProperties(
       @DefaultValue("true") boolean verifyRevision,
       /** Shared secret OPA presents when pulling bundles from /internal/opa/bundles. */
       String bundleToken,
-      /** Input contract version OpaInputAssembler produces (contracts/opa/input.schema.json). */
-      @DefaultValue("2.0") String contractVersion,
+      /** Input contract version OpaInputAssembler produces (contracts/opa/v3/input.schema.json). */
+      @DefaultValue("3") String contractVersion,
       /** Core contract majors this build accepts in decisions; a major bump ships Governance first (both), then policies. */
-      @DefaultValue({"1", "2"}) List<String> supportedContractMajors,
+      @DefaultValue({"3"}) List<String> supportedContractMajors,
       /**
        * {@code local}: ACTIVE bundle versions in the database, served to OPA by Governance, administered through the API.
        * {@code release}: the release manifest at {@code releaseFile} is the only source; OPA pulls pinned revisions from

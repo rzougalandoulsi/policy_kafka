@@ -1,161 +1,158 @@
 {
-  "actions": [],
+  "contractVersion": 3,
+  "evaluation": {
+    "id": "eval-fixture",
+    "stage": "MANIFEST",
+    "phase": "FINAL",
+    "time": "2026-11-26T15:00:00Z",
+    "expectedPolicyRelease": "rel-fixture"
+  },
+  "request": {
+    "id": "req-fixture",
+    "mode": "APPLY",
+    "kind": "MANIFEST_SUBMISSION",
+    "teamId": "team-a",
+    "repositoryId": "repo-orders",
+    "environmentId": "development",
+    "manifestDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "principal": {
+    "issuer": "enterprise-idp",
+    "subject": "workflow-team-a",
+    "authorizedTeamIds": [
+      "team-a"
+    ],
+    "roles": [
+      "governance-submitter"
+    ]
+  },
   "configuration": {
-    "approvals": {
-      "highImpactPartitionThreshold": 50,
-      "productionTopicDeletion": true,
-      "sensitiveEnvironments": [
-        "production"
-      ],
-      "sensitiveRoleAssignment": true
+    "teamRevision": 7,
+    "teamStatus": "ACTIVE",
+    "authorizedPrefixes": [
+      {
+        "prefix": "team-a.",
+        "resourceType": "TOPIC",
+        "scopeKey": "GLOBAL"
+      }
+    ],
+    "quotas": {
+      "TOPIC_PARTITIONS": {
+        "scope": "ENV:development",
+        "limit": 100,
+        "definitionRevision": 3
+      }
     },
-    "destructive": {
-      "identityPoolDeleteAllowedEnvironments": [
-        "development"
-      ],
-      "rbacRevokeAllowedEnvironments": [
-        "development",
-        "staging"
-      ],
-      "topicDeleteAllowedEnvironments": [
-        "development",
-        "staging",
-        "production"
-      ]
-    },
-    "limits": {
-      "environmentOverrides": {
-        "development": {
-          "maxPartitionsPerTopic": 12
+    "parameters": {
+      "naming": {
+        "topicPattern": "^[a-z][a-z0-9]*([.-][a-z0-9]+)*$",
+        "requireTeamPrefix": true,
+        "teamPrefixSeparator": ".",
+        "environmentRestrictions": {
+          "production": {
+            "forbiddenPatterns": [
+              "^[a-z0-9-]+\\.(tmp|test|scratch)(\\.|$)"
+            ]
+          }
         }
       },
-      "maxPartitionsPerPlan": 100,
-      "maxPartitionsPerTopic": 64,
-      "maxRetentionMs": 2592000000,
-      "maxTopicsPerManifest": 3
-    },
-    "naming": {
-      "environmentRestrictions": {
-        "production": {
-          "forbiddenPatterns": [
-            "^[a-z0-9-]+\\.(tmp|test|scratch)(\\.|$)"
-          ]
-        }
-      },
-      "requireTeamPrefix": true,
-      "teamPrefixSeparator": ".",
-      "topicPattern": "^[a-z][a-z0-9]*([.-][a-z0-9]+)*$"
-    },
-    "rbac": {
-      "allowedRoles": [
-        "DeveloperRead",
-        "DeveloperWrite",
-        "DeveloperManage",
-        "ResourceOwner"
-      ],
-      "environmentRoles": {
-        "production": [
+      "rbac": {
+        "allowedRoles": [
           "DeveloperRead",
           "DeveloperWrite",
-          "DeveloperManage"
+          "DeveloperManage",
+          "ResourceOwner"
+        ],
+        "forbiddenRoles": [
+          "CloudClusterAdmin",
+          "EnvironmentAdmin",
+          "OrganizationAdmin"
+        ],
+        "environmentRoles": {
+          "production": [
+            "DeveloperRead",
+            "DeveloperWrite",
+            "DeveloperManage"
+          ]
+        },
+        "teamRoles": {},
+        "sensitiveRoles": [
+          "DeveloperManage",
+          "ResourceOwner"
         ]
       },
-      "forbiddenRoles": [
-        "CloudClusterAdmin",
-        "EnvironmentAdmin",
-        "OrganizationAdmin"
-      ],
-      "sensitiveRoles": [
-        "DeveloperManage",
-        "ResourceOwner"
-      ],
-      "teamRoles": {
-        "team-locked": [
-          "DeveloperRead"
+      "limits": {
+        "maxTopicsPerManifest": 50,
+        "maxPartitionsPerTopic": 64,
+        "maxPartitionsPerPlan": 100,
+        "maxRetentionMs": 604800000,
+        "environmentOverrides": {
+          "development": {
+            "maxPartitionsPerTopic": 12
+          }
+        }
+      },
+      "destructive": {
+        "topicDeleteAllowedEnvironments": [
+          "development",
+          "staging",
+          "production"
+        ],
+        "rbacRevokeAllowedEnvironments": [
+          "development",
+          "staging"
+        ],
+        "identityPoolDeleteAllowedEnvironments": [
+          "development"
         ]
+      },
+      "approvals": {
+        "productionTopicDeletion": true,
+        "highImpactPartitionThreshold": 500,
+        "sensitiveRoleAssignment": true,
+        "sensitiveEnvironments": [
+          "production"
+        ]
+      },
+      "team": {
+        "allowedRoles": [],
+        "environments": {}
+      }
+    },
+    "enforcement": {}
+  },
+  "facts": {
+    "complete": true,
+    "usage": {
+      "TOPIC_PARTITIONS": {
+        "scope": "ENV:development",
+        "before": 96,
+        "after": 108,
+        "executionPeak": 108
       }
     }
   },
-  "contractVersion": "2.0",
-  "environment": "development",
-  "exceptions": [],
+  "plan": null,
   "manifest": {
-    "environment": "development",
-    "identityPools": [],
-    "rbac": [],
-    "repositoryId": "repo-1",
     "teamId": "team-a",
+    "repositoryId": "repo-orders",
+    "environment": "development",
     "topics": [
       {
-        "config": {},
         "name": "team-a.orders",
-        "partitions": 6,
-        "retentionMs": null
+        "partitions": 12,
+        "retentionMs": null,
+        "config": {}
       }
-    ]
-  },
-  "now": "2026-11-01T10:00:00Z",
-  "ownership": {
-    "resources": {}
-  },
-  "plan": {},
-  "principal": {
-    "id": "user-1",
-    "roles": []
-  },
-  "repository": {
-    "id": "repo-1",
-    "ownedByTeam": true
-  },
-  "request": {
-    "manifestDigest": "sha256:abababababababababababababababababababababababababababababababab",
-    "requestId": "req-quota"
-  },
-  "stage": "REQUEST",
-  "team": {
-    "allowedRoles": [],
-    "authorizedPrefixes": [
-      "team-a."
     ],
-    "configurationVersion": 3,
-    "environments": {},
-    "id": "team-a",
-    "quotas": {
-      "topicPartitions": 50,
-      "topics": 2
-    },
-    "source": "governance"
+    "rbac": [],
+    "identityPools": [],
+    "schemas": [],
+    "serviceAccounts": [],
+    "connectors": [],
+    "flinkStatements": []
   },
-  "usage": {
-    "asOfStateVersions": {
-      "repo-2": 5
-    },
-    "byRepository": {
-      "repo-2": {
-        "identityPools": 0,
-        "rbacBindings": 0,
-        "topicPartitions": 12,
-        "topics": 2
-      }
-    },
-    "current": {
-      "identityPools": 0,
-      "rbacBindings": 0,
-      "topicPartitions": 12,
-      "topics": 2
-    },
-    "delta": {
-      "identityPools": 0,
-      "rbacBindings": 0,
-      "topicPartitions": 6,
-      "topics": 1
-    },
-    "reserved": {
-      "identityPools": 0,
-      "rbacBindings": 0,
-      "topicPartitions": 0,
-      "topics": 0
-    },
-    "snapshotAge": "PT2S"
-  }
+  "exceptions": [],
+  "resourceExemptions": [],
+  "approvalEvidence": []
 }

@@ -21,25 +21,27 @@ import subprocess
 import sys
 
 BUNDLES = ["core", "manifests", "naming", "quotas", "resources", "changes"]
-RULE_RE = re.compile(r'h\.(violation|approval)\("([A-Z0-9_]+)"')
+# A rule is a block that adds findings; its policy ids are the "policyId" literals of the block and of the helper
+# tables it references (changes/destructive.rego keeps them in one table).
+RULE_HEAD_RE = re.compile(r"^(violations|findings) contains")
+POLICY_ID_RE = re.compile(r'(?:"policyId":\s*|\bspec\(\w+,\s*)"([A-Z0-9_]+)"')
 DEF_RE = re.compile(r"^([a-z_][a-z0-9_]*)\b")
 
 READS = [
-    (re.compile(r'object\.get\(h\.config\.(\w+),\s*"(\w+)"'), lambda m: f"configuration.{m.group(1)}.{m.group(2)}"),
-    (re.compile(r"h\.config\.(\w+)\.(\w+)"), lambda m: f"configuration.{m.group(1)}.{m.group(2)}"),
-    (re.compile(r'h\.limit\("(\w+)"\)'), lambda m: f"configuration.limits.{m.group(1)} (environmentOverrides apply)"),
-    (re.compile(r'object\.get\(input\.team,\s*"(\w+)"'), lambda m: f"team.{m.group(1)}"),
-    (re.compile(r"input\.team\.(\w+)"), lambda m: f"team.{m.group(1)}"),
-    (re.compile(r"h\.team_prefixes|h\.has_authorized_prefix"), lambda m: "team.authorizedPrefixes"),
-    (re.compile(r"h\.projected|h\.usage_value"), lambda m: "usage.current, usage.reserved, usage.delta"),
-    (re.compile(r"input\.ownership"), lambda m: "ownership.resources"),
-    (re.compile(r"input\.repository\.(\w+)"), lambda m: f"repository.{m.group(1)}"),
+    (re.compile(r'object\.get\(h\.config\.(\w+),\s*\[?"(\w+)"'), lambda m: f"configuration.parameters.{m.group(1)}.{m.group(2)}"),
+    (re.compile(r"h\.config\.(\w+)\.(\w+)"), lambda m: f"configuration.parameters.{m.group(1)}.{m.group(2)}"),
+    (re.compile(r'h\.limit\("(\w+)"\)'), lambda m: f"configuration.parameters.limits.{m.group(1)} (environmentOverrides apply)"),
+    (re.compile(r"h\.team_prefixes|h\.has_authorized_prefix"), lambda m: "configuration.authorizedPrefixes"),
+    (re.compile(r"input\.configuration\.(quotas|teamStatus)"), lambda m: f"configuration.{m.group(1)}"),
+    (re.compile(r"input\.facts\.usage"), lambda m: "facts.usage"),
+    (re.compile(r'input\.facts,\s*"resourceOwners"'), lambda m: "facts.resourceOwners"),
+    (re.compile(r'input\.facts,\s*\["ownership"'), lambda m: "facts.ownership"),
+    (re.compile(r'h\.fact\(a,\s*"(before|after)"'), lambda m: f"facts.actionFacts[].{m.group(1)}"),
     (re.compile(r"h\.bindings"), lambda m: "manifest.rbac, manifest.identityPools[].rbac"),
     (re.compile(r"input\.manifest\.(\w+)"), lambda m: f"manifest.{m.group(1)}"),
-    (re.compile(r"input\.actions"), lambda m: "actions[]"),
+    (re.compile(r"h\.actions"), lambda m: "plan.actions[]"),
     (re.compile(r"input\.plan\.(\w+)"), lambda m: f"plan.{m.group(1)}"),
-    (re.compile(r"input\.exceptions"), lambda m: "exceptions[]"),
-    (re.compile(r"h\.env\b"), lambda m: "environment"),
+    (re.compile(r"h\.env\b"), lambda m: "request.environmentId"),
 ]
 
 
@@ -68,7 +70,8 @@ def blocks(lines):
             continue
         j = i
         if line.rstrip().endswith("{"):
-            while j < len(lines) and lines[j] != "}":
+            # The block ends at a closing line that opens nothing new ("}", "} else := 0"), not at "}) if {".
+            while j < len(lines) and not (lines[j].startswith("}") and not lines[j].rstrip().endswith("{")):
                 j += 1
         yield i, "\n".join(lines[i : j + 1])
         i = j + 1
@@ -90,20 +93,23 @@ def rego_rules(bundle):
         helpers = {}
         for start, text in blocks(lines):
             m = DEF_RE.match(text)
-            if m and m.group(1) not in ("violations", "approvals", "catalog", "contract_version", "default"):
+            if m and m.group(1) not in ("violations", "findings", "approval_requirements", "deferred_checks", "missing_context", "catalog", "contract_version", "default"):
                 helpers.setdefault(m.group(1), []).append(text)
         for start, text in blocks(lines):
-            m = RULE_RE.search(text)
-            if not m:
+            if not RULE_HEAD_RE.match(text):
                 continue
             reads = reads_of(text)
+            ids = set(POLICY_ID_RE.findall(text))
             for name, bodies in helpers.items():
                 if re.search(rf"\b{re.escape(name)}\b", text):
                     for body in bodies:
                         reads |= reads_of(body)
-            rules.setdefault(m.group(2), []).append(
-                {"file": os.path.relpath(path).replace(os.sep, "/"), "line": start + 1, "kind": m.group(1), "reads": sorted(reads)}
-            )
+                        ids |= set(POLICY_ID_RE.findall(body))
+            kind = "approval" if '"REQUIRE_APPROVAL"' in text else "violation"
+            for pid in sorted(ids):
+                rules.setdefault(pid, []).append(
+                    {"file": os.path.relpath(path).replace(os.sep, "/"), "line": start + 1, "kind": kind, "reads": sorted(reads)}
+                )
     return rules
 
 
@@ -181,8 +187,11 @@ def fixtures():
         stage = None
         inp = f"tests/fixtures/inputs/{name}.json"
         if os.path.isfile(inp):
-            stage = json.loads(read(inp)).get("stage")
-        out.append({"name": name, "stage": stage, "decision": expected.get("decision"), "matchedPolicies": sorted(expected.get("matchedPolicies", []))})
+            stage = json.loads(read(inp)).get("evaluation", {}).get("stage")
+        matched = {f["policyId"] for key in ("blockingFindings", "warnings", "shadowFindings") for f in expected.get(key, [])}
+        matched |= {f["findingKey"].split(":", 1)[0] for f in expected.get("exemptedFindings", [])}
+        matched |= {r["requirementId"] for r in expected.get("approvalRequirements", [])}
+        out.append({"name": name, "stage": stage, "decision": expected.get("outcome"), "matchedPolicies": sorted(matched)})
     return out
 
 
@@ -218,7 +227,7 @@ def build(opa, release_dir):
         policies.append(
             {
                 **entry,
-                "stages": sorted(entry.get("stages", []), key=["REQUEST", "ACTION_PLAN"].index),
+                "stages": sorted(entry.get("stages", []), key=["MANIFEST", "ACTION_PLAN"].index),
                 "locations": [{k: v for k, v in loc.items() if k != "reads"} for loc in locs],
                 "reads": reads,
                 "tests": sorted(tests_by_policy.get(pid, []), key=lambda t: (t["file"], t["test"])),

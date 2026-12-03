@@ -2,28 +2,23 @@ package governance.changes.destructive
 
 import data.governance.changes.lib as h
 
-# Action-plan stage only: destructive operations must be enabled for the environment (bypassable).
+# Plan stage only: a removal must be enabled for the environment.
 
-violations contains h.violation("TOPIC_DELETE_RESTRICTED", "DENY", msg, "TOPIC", a.resourceName, true) if {
-	h.stage_plan
-	not h.env in h.config.destructive.topicDeleteAllowedEnvironments
-	some a in input.actions
-	a.actionType == "TOPIC_DELETE"
-	msg := sprintf("deleting topic '%s' is not allowed in environment '%s'", [a.resourceName, h.env])
+restricted := {
+	"TOPIC": {"policyId": "TOPIC_DELETE_RESTRICTED", "parameter": "topicDeleteAllowedEnvironments", "verb": "deleting topic"},
+	"RBAC": {"policyId": "RBAC_REVOKE_RESTRICTED", "parameter": "rbacRevokeAllowedEnvironments", "verb": "revoking binding"},
+	"IDENTITY_POOL": {"policyId": "IDENTITY_POOL_DELETE_RESTRICTED", "parameter": "identityPoolDeleteAllowedEnvironments", "verb": "deleting identity pool"},
 }
 
-violations contains h.violation("RBAC_REVOKE_RESTRICTED", "DENY", msg, "RBAC", a.resourceName, true) if {
-	h.stage_plan
-	not h.env in h.config.destructive.rbacRevokeAllowedEnvironments
-	some a in input.actions
-	a.actionType == "RBAC_REVOKE"
-	msg := sprintf("revoking binding '%s' is not allowed in environment '%s'", [a.resourceName, h.env])
-}
-
-violations contains h.violation("IDENTITY_POOL_DELETE_RESTRICTED", "DENY", msg, "IDENTITY_POOL", a.resourceName, true) if {
-	h.stage_plan
-	not h.env in h.config.destructive.identityPoolDeleteAllowedEnvironments
-	some a in input.actions
-	a.actionType == "IDENTITY_POOL_DELETE"
-	msg := sprintf("deleting identity pool '%s' is not allowed in environment '%s'", [a.resourceName, h.env])
+violations contains h.finding(object.union(h.acted(a), {
+	"policyId": r.policyId,
+	"constraintKey": "ENVIRONMENT_ALLOWED",
+	"grantKinds": h.ordinary_grant_kind,
+	"message": sprintf("%s '%s' is not allowed in environment '%s'", [r.verb, h.action_name(a), h.env]),
+	"details": {"resourceName": h.action_name(a)},
+})) if {
+	some a in h.actions
+	a.operation == "DELETE"
+	r := restricted[a.resource.type]
+	not h.env in h.config.destructive[r.parameter]
 }

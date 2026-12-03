@@ -131,10 +131,12 @@
 <script id="inventory" type="application/json">{
  "bundles": [
   {
-   "contractVersion": "2.0",
+   "contractVersion": "3.0",
    "files": [
+    "approvals.rego",
     "authz.rego",
     "core.rego",
+    "evaluation.rego",
     "exceptions.rego",
     "lib.rego"
    ],
@@ -144,27 +146,27 @@
    ],
    "packages": [
     "governance.core",
+    "governance.core.approvals",
     "governance.core.authz",
+    "governance.core.evaluation",
     "governance.core.exceptions",
     "governance.core.lib"
    ],
    "policies": [
-    "RBAC_ADMIN_ROLE_FORBIDDEN"
+    "RBAC_ADMIN_ROLE_FORBIDDEN",
+    "TEAM_NOT_ACTIVE"
    ],
    "regoVersion": 1,
    "roots": [
     "governance/core"
    ],
-   "testCount": 34,
+   "testCount": 19,
    "testFiles": [
-    "tests/authz_test.rego",
-    "tests/catalog_test.rego",
-    "tests/composition_test.rego",
-    "tests/decision_test.rego"
+    "tests/core_test.rego"
    ]
   },
   {
-   "contractVersion": "2.0",
+   "contractVersion": "3.0",
    "files": [
     "lib.rego",
     "manifests.rego"
@@ -185,13 +187,11 @@
    "roots": [
     "governance/manifests"
    ],
-   "testCount": 6,
-   "testFiles": [
-    "tests/manifests_test.rego"
-   ]
+   "testCount": 0,
+   "testFiles": []
   },
   {
-   "contractVersion": "2.0",
+   "contractVersion": "3.0",
    "files": [
     "lib.rego",
     "naming.rego"
@@ -213,13 +213,11 @@
    "roots": [
     "governance/naming"
    ],
-   "testCount": 12,
-   "testFiles": [
-    "tests/naming_test.rego"
-   ]
+   "testCount": 0,
+   "testFiles": []
   },
   {
-   "contractVersion": "2.0",
+   "contractVersion": "3.0",
    "files": [
     "lib.rego",
     "quotas.rego"
@@ -241,13 +239,11 @@
    "roots": [
     "governance/quotas"
    ],
-   "testCount": 8,
-   "testFiles": [
-    "tests/quotas_test.rego"
-   ]
+   "testCount": 0,
+   "testFiles": []
   },
   {
-   "contractVersion": "2.0",
+   "contractVersion": "3.0",
    "files": [
     "lib.rego",
     "limits.rego",
@@ -276,14 +272,11 @@
    "roots": [
     "governance/resources"
    ],
-   "testCount": 10,
-   "testFiles": [
-    "tests/limits_test.rego",
-    "tests/rbac_test.rego"
-   ]
+   "testCount": 0,
+   "testFiles": []
   },
   {
-   "contractVersion": "2.0",
+   "contractVersion": "3.0",
    "files": [
     "approval.rego",
     "changes.rego",
@@ -313,18 +306,28 @@
    "roots": [
     "governance/changes"
    ],
-   "testCount": 9,
-   "testFiles": [
-    "tests/approval_test.rego",
-    "tests/destructive_test.rego"
-   ]
+   "testCount": 0,
+   "testFiles": []
   }
  ],
  "fixtures": [
   {
    "decision": "DENY",
+   "matchedPolicies": [],
+   "name": "plan-incomplete-facts",
+   "stage": "ACTION_PLAN"
+  },
+  {
+   "decision": "ALLOW",
    "matchedPolicies": [
-    "HIGH_IMPACT_CHANGE_REQUIRES_APPROVAL",
+    "AUTHORIZED_PREFIX_REQUIRED"
+   ],
+   "name": "plan-legacy-topic-update-exempted",
+   "stage": "ACTION_PLAN"
+  },
+  {
+   "decision": "DENY",
+   "matchedPolicies": [
     "MAX_PARTITIONS_PER_PLAN"
    ],
    "name": "plan-partitions-over-plan-limit",
@@ -341,17 +344,16 @@
   {
    "decision": "DENY",
    "matchedPolicies": [
-    "RBAC_ADMIN_ROLE_FORBIDDEN",
-    "RBAC_ENV_RESTRICTED"
+    "RBAC_ADMIN_ROLE_FORBIDDEN"
    ],
    "name": "request-admin-role-hard-deny",
-   "stage": "REQUEST"
+   "stage": "MANIFEST"
   },
   {
    "decision": "ALLOW",
    "matchedPolicies": [],
    "name": "request-allow",
-   "stage": "REQUEST"
+   "stage": "MANIFEST"
   },
   {
    "decision": "ALLOW",
@@ -359,7 +361,7 @@
     "AUTHORIZED_PREFIX_REQUIRED"
    ],
    "name": "request-shadow-prefix",
-   "stage": "REQUEST"
+   "stage": "MANIFEST"
   },
   {
    "decision": "DENY",
@@ -367,7 +369,7 @@
     "TEAM_QUOTA_EXCEEDED"
    ],
    "name": "request-team-quota-exceeded",
-   "stage": "REQUEST"
+   "stage": "MANIFEST"
   },
   {
    "decision": "ALLOW",
@@ -375,7 +377,7 @@
     "AUTHORIZED_PREFIX_REQUIRED"
    ],
    "name": "request-unauthorized-prefix-exempted",
-   "stage": "REQUEST"
+   "stage": "MANIFEST"
   },
   {
    "decision": "DENY",
@@ -383,19 +385,23 @@
     "AUTHORIZED_PREFIX_REQUIRED"
    ],
    "name": "request-unauthorized-prefix",
-   "stage": "REQUEST"
+   "stage": "MANIFEST"
   }
  ],
  "policies": [
   {
+   "acceptedGrantKinds": [],
    "bundle": "core",
    "bypassable": false,
-   "description": "Administrative roles (rbac.forbiddenRoles) can never be granted; no exception and no approval applies.",
+   "constraintKey": "FORBIDDEN_ROLE",
+   "description": "Administrative roles (rbac.forbiddenRoles) can never be granted; no exception, exemption or approval applies.",
+   "evaluationScope": "RESOURCE",
    "exemptable": false,
    "fixtures": [
     "request-admin-role-hard-deny"
    ],
    "kind": "VIOLATION",
+   "legacyComparisonStrategy": "NOT_EXEMPTABLE",
    "locations": [
     {
      "file": "bundles/core/authz.rego",
@@ -405,273 +411,363 @@
     {
      "file": "bundles/core/authz.rego",
      "kind": "violation",
-     "line": 15
+     "line": 20
     }
    ],
    "policyId": "RBAC_ADMIN_ROLE_FORBIDDEN",
    "reads": [
-    "actions[]",
-    "configuration.rbac.forbiddenRoles",
-    "manifest.rbac, manifest.identityPools[].rbac"
+    "configuration.parameters.rbac.forbiddenRoles",
+    "facts.actionFacts[].after",
+    "manifest.rbac, manifest.identityPools[].rbac",
+    "plan.actions[]"
    ],
    "resourceType": "RBAC",
    "section": "rbac",
+   "semanticsVersion": "1",
    "severity": "HARD_DENY",
    "shadowable": true,
    "stages": [
-    "REQUEST",
+    "MANIFEST",
     "ACTION_PLAN"
    ],
    "tests": [
     {
-     "file": "tests/authz_test.rego",
-     "test": "test_admin_role_hard_deny_at_plan_stage"
+     "file": "tests/core_test.rego",
+     "test": "test_admin_role_in_plan_action"
     },
     {
-     "file": "tests/authz_test.rego",
-     "test": "test_admin_role_is_hard_deny"
-    },
-    {
-     "file": "tests/authz_test.rego",
-     "test": "test_pool_scoped_bindings_are_checked"
-    },
-    {
-     "file": "tests/decision_test.rego",
-     "test": "test_exception_never_exempts_hard_deny"
-    },
-    {
-     "file": "tests/decision_test.rego",
-     "test": "test_shadow_hard_deny_does_not_block_nor_suppress_approvals"
+     "file": "tests/core_test.rego",
+     "test": "test_admin_role_is_never_exemptable"
     }
    ]
   },
   {
+   "acceptedGrantKinds": [],
+   "bundle": "core",
+   "bypassable": false,
+   "constraintKey": "TEAM_STATUS",
+   "description": "Only a team whose governance profile is ACTIVE can submit or execute changes.",
+   "evaluationScope": "TEAM",
+   "exemptable": false,
+   "fixtures": [],
+   "kind": "VIOLATION",
+   "legacyComparisonStrategy": "NOT_EXEMPTABLE",
+   "locations": [
+    {
+     "file": "bundles/core/authz.rego",
+     "kind": "violation",
+     "line": 35
+    }
+   ],
+   "policyId": "TEAM_NOT_ACTIVE",
+   "reads": [
+    "configuration.teamStatus"
+   ],
+   "resourceType": "TEAM",
+   "section": "teams",
+   "semanticsVersion": "1",
+   "severity": "HARD_DENY",
+   "shadowable": true,
+   "stages": [
+    "MANIFEST",
+    "ACTION_PLAN"
+   ],
+   "tests": [
+    {
+     "file": "tests/core_test.rego",
+     "test": "test_inactive_team_is_denied"
+    }
+   ]
+  },
+  {
+   "acceptedGrantKinds": [
+    "PRINCIPAL_EXCEPTION"
+   ],
    "bundle": "manifests",
    "bypassable": true,
+   "constraintKey": "REPOSITORY_OWNER",
    "description": "A repository id whose confirmed state belongs to another team cannot be managed by this team.",
+   "evaluationScope": "REPOSITORY",
    "exemptable": true,
    "fixtures": [],
    "kind": "VIOLATION",
+   "legacyComparisonStrategy": "NOT_EXEMPTABLE",
    "locations": [
     {
      "file": "bundles/manifests/manifests.rego",
      "kind": "violation",
-     "line": 20
+     "line": 24
     }
    ],
    "policyId": "REPOSITORY_OWNED_BY_OTHER_TEAM",
    "reads": [
-    "repository.id",
-    "repository.ownedByTeam"
+    "facts.ownership"
    ],
    "resourceType": "REPOSITORY",
    "section": "manifests",
+   "semanticsVersion": "1",
    "severity": "DENY",
    "shadowable": true,
    "stages": [
-    "REQUEST"
+    "MANIFEST"
    ],
    "tests": [
     {
      "file": "tests/manifests_test.rego",
-     "test": "test_repository_owned_by_other_team"
+     "test": "test_repository_owned_by_another_team"
     }
    ]
   },
   {
+   "acceptedGrantKinds": [
+    "PRINCIPAL_EXCEPTION"
+   ],
    "bundle": "manifests",
    "bypassable": true,
+   "constraintKey": "RESOURCE_OWNER",
    "description": "A topic or identity pool already owned by another repository (confirmed state) cannot be declared again.",
+   "evaluationScope": "RESOURCE",
    "exemptable": true,
    "fixtures": [],
    "kind": "VIOLATION",
+   "legacyComparisonStrategy": "NOT_EXEMPTABLE",
    "locations": [
     {
      "file": "bundles/manifests/manifests.rego",
      "kind": "violation",
-     "line": 11
+     "line": 10
     }
    ],
    "policyId": "RESOURCE_OWNED_BY_OTHER_REPOSITORY",
    "reads": [
-    "actions[]",
+    "facts.resourceOwners",
     "manifest.identityPools",
     "manifest.topics",
-    "repository.id"
+    "plan.actions[]"
    ],
    "resourceType": "TOPIC",
    "section": "manifests",
+   "semanticsVersion": "1",
    "severity": "DENY",
    "shadowable": true,
    "stages": [
-    "REQUEST",
+    "MANIFEST",
     "ACTION_PLAN"
    ],
    "tests": [
     {
      "file": "tests/manifests_test.rego",
-     "test": "test_create_action_for_owned_topic_at_plan_stage"
+     "test": "test_created_resource_owned_elsewhere_at_plan_stage"
     },
     {
      "file": "tests/manifests_test.rego",
-     "test": "test_identity_pool_owned_by_other_repository"
+     "test": "test_declared_pool_owned_elsewhere"
     },
     {
      "file": "tests/manifests_test.rego",
-     "test": "test_topic_owned_by_other_repository"
+     "test": "test_topic_owned_by_another_repository"
     }
    ]
   },
   {
+   "acceptedGrantKinds": [
+    "PRINCIPAL_EXCEPTION",
+    "RESOURCE_LEGACY"
+   ],
    "bundle": "naming",
    "bypassable": true,
-   "description": "Topics must start with one of the team's authorised prefixes (team configuration) when naming.requireTeamPrefix is true.",
+   "constraintKey": "AUTHORIZED_PREFIX",
+   "description": "Topics must start with one of the team's authorised prefixes when naming.requireTeamPrefix is true.",
+   "evaluationScope": "RESOURCE",
    "exemptable": true,
    "fixtures": [
+    "plan-legacy-topic-update-exempted",
     "request-shadow-prefix",
     "request-unauthorized-prefix-exempted",
     "request-unauthorized-prefix"
    ],
    "kind": "VIOLATION",
+   "legacyComparisonStrategy": "PRESERVE_EXACT",
    "locations": [
     {
      "file": "bundles/naming/naming.rego",
      "kind": "violation",
-     "line": 15
+     "line": 38
     }
    ],
    "policyId": "AUTHORIZED_PREFIX_REQUIRED",
    "reads": [
-    "configuration.naming.requireTeamPrefix",
+    "configuration.authorizedPrefixes",
+    "configuration.parameters.naming.requireTeamPrefix",
+    "facts.actionFacts[].after",
+    "facts.actionFacts[].before",
     "manifest.topics",
-    "team.authorizedPrefixes"
+    "plan.actions[]"
    ],
    "resourceType": "TOPIC",
    "section": "naming",
+   "semanticsVersion": "1",
    "severity": "DENY",
    "shadowable": true,
    "stages": [
-    "REQUEST"
+    "MANIFEST",
+    "ACTION_PLAN"
    ],
    "tests": [
     {
-     "file": "tests/decision_test.rego",
-     "test": "test_deny_on_violation"
+     "file": "tests/exceptions_test.rego",
+     "test": "test_exception_constraint_and_semantics_must_match"
     },
     {
-     "file": "tests/decision_test.rego",
-     "test": "test_exception_exempts_bypassable_violation"
+     "file": "tests/exceptions_test.rego",
+     "test": "test_exception_exempts_the_finding_and_names_the_grant"
     },
     {
-     "file": "tests/decision_test.rego",
-     "test": "test_exception_principal_scope"
+     "file": "tests/exceptions_test.rego",
+     "test": "test_exception_operations_apply_to_plan_findings"
     },
     {
-     "file": "tests/decision_test.rego",
-     "test": "test_exception_resource_scope_must_match"
+     "file": "tests/exceptions_test.rego",
+     "test": "test_exception_outside_its_validity_does_not_apply"
     },
     {
-     "file": "tests/decision_test.rego",
-     "test": "test_shadow_does_not_hide_an_enforced_violation"
+     "file": "tests/exceptions_test.rego",
+     "test": "test_exception_scope_selectors"
     },
     {
-     "file": "tests/decision_test.rego",
-     "test": "test_shadow_violation_never_blocks"
+     "file": "tests/exceptions_test.rego",
+     "test": "test_exception_subjects"
     },
     {
-     "file": "tests/naming_test.rego",
-     "test": "test_authorized_prefix_required"
+     "file": "tests/exceptions_test.rego",
+     "test": "test_exempted_name_is_deferred_at_admission"
     },
     {
-     "file": "tests/naming_test.rego",
-     "test": "test_empty_prefix_list_denies_every_topic"
+     "file": "tests/exceptions_test.rego",
+     "test": "test_exemption_covers_only_its_own_constraint"
     },
     {
-     "file": "tests/naming_test.rego",
-     "test": "test_no_authorized_prefix_matches"
+     "file": "tests/exceptions_test.rego",
+     "test": "test_legacy_exemption_is_preferred_over_an_exception"
     },
     {
-     "file": "tests/naming_test.rego",
-     "test": "test_prefix_match_is_case_insensitive"
-    },
-    {
-     "file": "tests/naming_test.rego",
-     "test": "test_prefix_rule_disabled_by_configuration"
+     "file": "tests/exceptions_test.rego",
+     "test": "test_lowest_exception_id_is_chosen"
     },
     {
      "file": "tests/naming_test.rego",
-     "test": "test_shadow_mode_is_reported_on_the_violation"
+     "test": "test_created_topic_accepts_no_legacy_grant"
+    },
+    {
+     "file": "tests/naming_test.rego",
+     "test": "test_plan_checks_effective_name_of_created_and_updated_topics"
+    },
+    {
+     "file": "tests/naming_test.rego",
+     "test": "test_prefix_of_another_environment_does_not_apply"
+    },
+    {
+     "file": "tests/naming_test.rego",
+     "test": "test_prefix_violation_names_the_prefixes"
+    },
+    {
+     "file": "tests/naming_test.rego",
+     "test": "test_shadow_policy_is_reported_and_never_blocks"
     }
    ]
   },
   {
+   "acceptedGrantKinds": [
+    "PRINCIPAL_EXCEPTION",
+    "RESOURCE_LEGACY"
+   ],
    "bundle": "naming",
    "bypassable": true,
+   "constraintKey": "ENV_FORBIDDEN_PATTERN",
    "description": "Topic names must not match naming.environmentRestrictions[env].forbiddenPatterns.",
+   "evaluationScope": "RESOURCE",
    "exemptable": true,
    "fixtures": [],
    "kind": "VIOLATION",
+   "legacyComparisonStrategy": "PRESERVE_EXACT",
    "locations": [
     {
      "file": "bundles/naming/naming.rego",
      "kind": "violation",
-     "line": 24
+     "line": 46
     }
    ],
    "policyId": "ENV_NAME_RESTRICTION",
    "reads": [
-    "configuration.naming.environmentRestrictions",
-    "environment",
-    "manifest.topics"
+    "configuration.parameters.naming.environmentRestrictions",
+    "facts.actionFacts[].after",
+    "facts.actionFacts[].before",
+    "manifest.topics",
+    "plan.actions[]",
+    "request.environmentId"
    ],
    "resourceType": "TOPIC",
    "section": "naming",
+   "semanticsVersion": "1",
    "severity": "DENY",
    "shadowable": true,
    "stages": [
-    "REQUEST"
+    "MANIFEST",
+    "ACTION_PLAN"
    ],
    "tests": [
     {
      "file": "tests/naming_test.rego",
-     "test": "test_env_restriction_in_production"
-    },
-    {
-     "file": "tests/naming_test.rego",
-     "test": "test_env_restriction_not_in_development"
+     "test": "test_environment_restriction"
     }
    ]
   },
   {
+   "acceptedGrantKinds": [
+    "PRINCIPAL_EXCEPTION",
+    "RESOURCE_LEGACY"
+   ],
    "bundle": "naming",
    "bypassable": true,
+   "constraintKey": "TOPIC_PATTERN",
    "description": "Topic names must match configuration naming.topicPattern.",
+   "evaluationScope": "RESOURCE",
    "exemptable": true,
    "fixtures": [],
    "kind": "VIOLATION",
+   "legacyComparisonStrategy": "PRESERVE_EXACT",
    "locations": [
     {
      "file": "bundles/naming/naming.rego",
      "kind": "violation",
-     "line": 6
+     "line": 31
     }
    ],
    "policyId": "TOPIC_NAME_PATTERN",
    "reads": [
-    "configuration.naming.topicPattern",
-    "manifest.topics"
+    "configuration.parameters.naming.topicPattern",
+    "facts.actionFacts[].after",
+    "facts.actionFacts[].before",
+    "manifest.topics",
+    "plan.actions[]"
    ],
    "resourceType": "TOPIC",
    "section": "naming",
+   "semanticsVersion": "1",
    "severity": "DENY",
    "shadowable": true,
    "stages": [
-    "REQUEST"
+    "MANIFEST",
+    "ACTION_PLAN"
    ],
    "tests": [
     {
-     "file": "tests/decision_test.rego",
-     "test": "test_shadow_does_not_hide_an_enforced_violation"
+     "file": "tests/exceptions_test.rego",
+     "test": "test_exception_for_another_policy_does_not_apply"
+    },
+    {
+     "file": "tests/exceptions_test.rego",
+     "test": "test_exemption_covers_only_its_own_constraint"
     },
     {
      "file": "tests/naming_test.rego",
@@ -680,29 +776,37 @@
    ]
   },
   {
+   "acceptedGrantKinds": [
+    "PRINCIPAL_EXCEPTION"
+   ],
    "bundle": "quotas",
    "bypassable": true,
-   "description": "One plan may create at most limits.maxPartitionsPerPlan partitions in total.",
+   "constraintKey": "MAX_PARTITIONS_PER_PLAN",
+   "description": "One plan may add at most limits.maxPartitionsPerPlan partitions in total.",
+   "evaluationScope": "PLAN",
    "exemptable": true,
    "fixtures": [
     "plan-partitions-over-plan-limit"
    ],
    "kind": "VIOLATION",
+   "legacyComparisonStrategy": "NOT_EXEMPTABLE",
    "locations": [
     {
      "file": "bundles/quotas/quotas.rego",
      "kind": "violation",
-     "line": 23
+     "line": 45
     }
    ],
    "policyId": "MAX_PARTITIONS_PER_PLAN",
    "reads": [
-    "actions[]",
-    "configuration.limits.maxPartitionsPerPlan (environmentOverrides apply)",
-    "plan.planId"
+    "configuration.parameters.limits.maxPartitionsPerPlan (environmentOverrides apply)",
+    "facts.actionFacts[].after",
+    "plan.actions[]",
+    "plan.id"
    ],
    "resourceType": "PLAN",
    "section": "limits",
+   "semanticsVersion": "1",
    "severity": "DENY",
    "shadowable": true,
    "stages": [
@@ -710,200 +814,175 @@
    ],
    "tests": [
     {
+     "file": "tests/core_test.rego",
+     "test": "test_manifest_stage_declares_plan_only_policies_deferred"
+    },
+    {
      "file": "tests/quotas_test.rego",
-     "test": "test_plan_partition_budget"
+     "test": "test_partitions_added_by_one_plan"
+    },
+    {
+     "file": "tests/quotas_test.rego",
+     "test": "test_update_without_more_partitions_adds_nothing"
     }
    ]
   },
   {
+   "acceptedGrantKinds": [
+    "PRINCIPAL_EXCEPTION"
+   ],
    "bundle": "quotas",
    "bypassable": true,
-   "description": "Projected team usage (confirmed + reserved + this change) must stay within the team's quotas (team configuration).",
+   "constraintKey": "*",
+   "description": "Team usage after the change, and at the peak of its execution, must stay within the team's quota for every limited metric.",
+   "evaluationScope": "TEAM",
    "exemptable": true,
    "fixtures": [
     "request-team-quota-exceeded"
    ],
    "kind": "VIOLATION",
+   "legacyComparisonStrategy": "NOT_EXEMPTABLE",
    "locations": [
     {
      "file": "bundles/quotas/quotas.rego",
      "kind": "violation",
-     "line": 12
+     "line": 11
     }
    ],
    "policyId": "TEAM_QUOTA_EXCEEDED",
    "reads": [
-    "team.quotas",
-    "usage.current, usage.reserved, usage.delta"
+    "configuration.quotas",
+    "facts.usage"
    ],
    "resourceType": "QUOTA",
    "section": "limits",
+   "semanticsVersion": "1",
    "severity": "DENY",
    "shadowable": true,
    "stages": [
-    "REQUEST",
+    "MANIFEST",
     "ACTION_PLAN"
    ],
    "tests": [
     {
      "file": "tests/quotas_test.rego",
-     "test": "test_quota_applies_at_plan_stage_too"
+     "test": "test_execution_peak_decides"
     },
     {
      "file": "tests/quotas_test.rego",
-     "test": "test_reservations_of_other_plans_count"
+     "test": "test_quota_exceeded_after_the_change"
     },
     {
      "file": "tests/quotas_test.rego",
-     "test": "test_two_repositories_cannot_jointly_exceed_quota"
+     "test": "test_quota_is_checked_at_admission_when_usage_is_known"
     }
    ]
   },
   {
+   "acceptedGrantKinds": [
+    "PRINCIPAL_EXCEPTION",
+    "RESOURCE_LEGACY"
+   ],
    "bundle": "resources",
    "bypassable": true,
-   "description": "A topic may request at most limits.maxPartitionsPerTopic partitions (per-environment override).",
+   "constraintKey": "MAX_PARTITIONS",
+   "description": "A topic may have at most limits.maxPartitionsPerTopic partitions (per-environment override).",
+   "evaluationScope": "RESOURCE",
    "exemptable": true,
    "fixtures": [],
    "kind": "VIOLATION",
+   "legacyComparisonStrategy": "MAXIMUM_BOUND",
    "locations": [
     {
      "file": "bundles/resources/limits.rego",
      "kind": "violation",
-     "line": 14
+     "line": 64
     }
    ],
    "policyId": "MAX_PARTITIONS_PER_TOPIC",
    "reads": [
-    "configuration.limits.maxPartitionsPerTopic (environmentOverrides apply)",
-    "manifest.topics"
+    "configuration.parameters.limits.maxPartitionsPerTopic (environmentOverrides apply)",
+    "facts.actionFacts[].after",
+    "facts.actionFacts[].before",
+    "manifest.topics",
+    "plan.actions[]"
    ],
    "resourceType": "TOPIC",
    "section": "limits",
+   "semanticsVersion": "1",
    "severity": "DENY",
    "shadowable": true,
    "stages": [
-    "REQUEST"
+    "MANIFEST",
+    "ACTION_PLAN"
    ],
    "tests": [
     {
-     "file": "tests/limits_test.rego",
-     "test": "test_partitions_env_override"
+     "file": "tests/resources_test.rego",
+     "test": "test_created_topic_over_partition_limit_at_plan_stage"
+    },
+    {
+     "file": "tests/resources_test.rego",
+     "test": "test_partitions_limit_with_environment_override"
     }
    ]
   },
   {
+   "acceptedGrantKinds": [
+    "PRINCIPAL_EXCEPTION"
+   ],
    "bundle": "resources",
    "bypassable": true,
+   "constraintKey": "MAX_TOPICS",
    "description": "A manifest may declare at most limits.maxTopicsPerManifest topics.",
+   "evaluationScope": "MANIFEST",
    "exemptable": true,
    "fixtures": [],
    "kind": "VIOLATION",
+   "legacyComparisonStrategy": "NOT_EXEMPTABLE",
    "locations": [
     {
      "file": "bundles/resources/limits.rego",
      "kind": "violation",
-     "line": 6
+     "line": 48
     }
    ],
    "policyId": "MAX_TOPICS_PER_MANIFEST",
    "reads": [
-    "configuration.limits.maxTopicsPerManifest (environmentOverrides apply)",
-    "manifest.repositoryId",
-    "manifest.topics"
+    "configuration.parameters.limits.maxTopicsPerManifest (environmentOverrides apply)",
+    "facts.actionFacts[].after",
+    "facts.actionFacts[].before",
+    "manifest.topics",
+    "plan.actions[]"
    ],
    "resourceType": "MANIFEST",
    "section": "limits",
+   "semanticsVersion": "1",
    "severity": "DENY",
    "shadowable": true,
    "stages": [
-    "REQUEST"
+    "MANIFEST"
    ],
    "tests": [
     {
-     "file": "tests/limits_test.rego",
+     "file": "tests/resources_test.rego",
      "test": "test_too_many_topics"
     }
    ]
   },
   {
+   "acceptedGrantKinds": [
+    "PRINCIPAL_EXCEPTION"
+   ],
    "bundle": "resources",
    "bypassable": true,
+   "constraintKey": "ENVIRONMENT_ROLE",
    "description": "In environments listed under rbac.environmentRoles only those roles are permitted.",
-   "exemptable": true,
-   "fixtures": [
-    "request-admin-role-hard-deny"
-   ],
-   "kind": "VIOLATION",
-   "locations": [
-    {
-     "file": "bundles/resources/rbac.rego",
-     "kind": "violation",
-     "line": 15
-    }
-   ],
-   "policyId": "RBAC_ENV_RESTRICTED",
-   "reads": [
-    "configuration.rbac.environmentRoles",
-    "configuration.rbac.forbiddenRoles",
-    "environment",
-    "manifest.rbac, manifest.identityPools[].rbac"
-   ],
-   "resourceType": "RBAC",
-   "section": "rbac",
-   "severity": "DENY",
-   "shadowable": true,
-   "stages": [
-    "REQUEST"
-   ],
-   "tests": [
-    {
-     "file": "tests/rbac_test.rego",
-     "test": "test_environment_restriction"
-    }
-   ]
-  },
-  {
-   "bundle": "resources",
-   "bypassable": true,
-   "description": "Only roles on rbac.allowedRoles may be requested.",
+   "evaluationScope": "RESOURCE",
    "exemptable": true,
    "fixtures": [],
    "kind": "VIOLATION",
-   "locations": [
-    {
-     "file": "bundles/resources/rbac.rego",
-     "kind": "violation",
-     "line": 6
-    }
-   ],
-   "policyId": "RBAC_ROLE_ALLOWED",
-   "reads": [
-    "configuration.rbac.allowedRoles",
-    "configuration.rbac.forbiddenRoles",
-    "manifest.rbac, manifest.identityPools[].rbac"
-   ],
-   "resourceType": "RBAC",
-   "section": "rbac",
-   "severity": "DENY",
-   "shadowable": true,
-   "stages": [
-    "REQUEST"
-   ],
-   "tests": [
-    {
-     "file": "tests/rbac_test.rego",
-     "test": "test_unknown_role_denied_bypassable"
-    }
-   ]
-  },
-  {
-   "bundle": "resources",
-   "bypassable": true,
-   "description": "A team may only grant its team.allowedRoles (team configuration) or, when that list is empty, the roles listed under rbac.teamRoles.",
-   "exemptable": true,
-   "fixtures": [],
-   "kind": "VIOLATION",
+   "legacyComparisonStrategy": "NOT_EXEMPTABLE",
    "locations": [
     {
      "file": "bundles/resources/rbac.rego",
@@ -911,92 +990,199 @@
      "line": 26
     }
    ],
-   "policyId": "RBAC_TEAM_ROLE_ALLOWED",
+   "policyId": "RBAC_ENV_RESTRICTED",
    "reads": [
-    "configuration.rbac.forbiddenRoles",
-    "configuration.rbac.teamRoles",
+    "configuration.parameters.rbac.environmentRoles",
+    "configuration.parameters.rbac.forbiddenRoles",
     "manifest.rbac, manifest.identityPools[].rbac",
-    "team.allowedRoles"
+    "request.environmentId"
    ],
    "resourceType": "RBAC",
    "section": "rbac",
+   "semanticsVersion": "1",
    "severity": "DENY",
    "shadowable": true,
    "stages": [
-    "REQUEST"
+    "MANIFEST"
    ],
    "tests": [
     {
-     "file": "tests/rbac_test.rego",
-     "test": "test_team_configuration_allowed_roles_override_configuration"
-    },
-    {
-     "file": "tests/rbac_test.rego",
-     "test": "test_team_role_restriction"
+     "file": "tests/resources_test.rego",
+     "test": "test_role_restricted_in_environment"
     }
    ]
   },
   {
+   "acceptedGrantKinds": [
+    "PRINCIPAL_EXCEPTION"
+   ],
    "bundle": "resources",
    "bypassable": true,
-   "description": "Retention must not exceed limits.maxRetentionMs; infinite retention (-1) is never allowed.",
+   "constraintKey": "ALLOWED_ROLE",
+   "description": "Only roles on rbac.allowedRoles may be requested.",
+   "evaluationScope": "RESOURCE",
    "exemptable": true,
    "fixtures": [],
    "kind": "VIOLATION",
+   "legacyComparisonStrategy": "NOT_EXEMPTABLE",
+   "locations": [
+    {
+     "file": "bundles/resources/rbac.rego",
+     "kind": "violation",
+     "line": 17
+    }
+   ],
+   "policyId": "RBAC_ROLE_ALLOWED",
+   "reads": [
+    "configuration.parameters.rbac.allowedRoles",
+    "configuration.parameters.rbac.forbiddenRoles",
+    "manifest.rbac, manifest.identityPools[].rbac"
+   ],
+   "resourceType": "RBAC",
+   "section": "rbac",
+   "semanticsVersion": "1",
+   "severity": "DENY",
+   "shadowable": true,
+   "stages": [
+    "MANIFEST"
+   ],
+   "tests": [
+    {
+     "file": "tests/resources_test.rego",
+     "test": "test_pool_scoped_bindings_are_checked"
+    },
+    {
+     "file": "tests/resources_test.rego",
+     "test": "test_role_not_allowed"
+    }
+   ]
+  },
+  {
+   "acceptedGrantKinds": [
+    "PRINCIPAL_EXCEPTION"
+   ],
+   "bundle": "resources",
+   "bypassable": true,
+   "constraintKey": "TEAM_ROLE",
+   "description": "A team may only grant its own allowedRoles (team parameters) or, when that list is empty, the roles listed under rbac.teamRoles.",
+   "evaluationScope": "RESOURCE",
+   "exemptable": true,
+   "fixtures": [],
+   "kind": "VIOLATION",
+   "legacyComparisonStrategy": "NOT_EXEMPTABLE",
+   "locations": [
+    {
+     "file": "bundles/resources/rbac.rego",
+     "kind": "violation",
+     "line": 37
+    }
+   ],
+   "policyId": "RBAC_TEAM_ROLE_ALLOWED",
+   "reads": [
+    "configuration.parameters.rbac.forbiddenRoles",
+    "configuration.parameters.rbac.teamRoles",
+    "manifest.rbac, manifest.identityPools[].rbac"
+   ],
+   "resourceType": "RBAC",
+   "section": "rbac",
+   "semanticsVersion": "1",
+   "severity": "DENY",
+   "shadowable": true,
+   "stages": [
+    "MANIFEST"
+   ],
+   "tests": [
+    {
+     "file": "tests/resources_test.rego",
+     "test": "test_team_roles_fall_back_to_global_list"
+    },
+    {
+     "file": "tests/resources_test.rego",
+     "test": "test_team_roles_from_team_parameters"
+    }
+   ]
+  },
+  {
+   "acceptedGrantKinds": [
+    "PRINCIPAL_EXCEPTION",
+    "RESOURCE_LEGACY"
+   ],
+   "bundle": "resources",
+   "bypassable": true,
+   "constraintKey": "MAX_RETENTION",
+   "description": "Retention must not exceed limits.maxRetentionMs; unlimited retention (-1) never passes.",
+   "evaluationScope": "RESOURCE",
+   "exemptable": true,
+   "fixtures": [],
+   "kind": "VIOLATION",
+   "legacyComparisonStrategy": "MAXIMUM_BOUND",
    "locations": [
     {
      "file": "bundles/resources/limits.rego",
      "kind": "violation",
-     "line": 22
+     "line": 80
     }
    ],
    "policyId": "TOPIC_RETENTION_LIMIT",
    "reads": [
-    "configuration.limits.maxRetentionMs (environmentOverrides apply)",
-    "manifest.topics"
+    "configuration.parameters.limits.maxRetentionMs (environmentOverrides apply)",
+    "facts.actionFacts[].after",
+    "facts.actionFacts[].before",
+    "manifest.topics",
+    "plan.actions[]"
    ],
    "resourceType": "TOPIC",
    "section": "limits",
+   "semanticsVersion": "1",
    "severity": "DENY",
    "shadowable": true,
    "stages": [
-    "REQUEST"
+    "MANIFEST",
+    "ACTION_PLAN"
    ],
    "tests": [
     {
-     "file": "tests/limits_test.rego",
-     "test": "test_retention_limit_from_config_and_infinite"
+     "file": "tests/resources_test.rego",
+     "test": "test_retention_from_field_or_config"
     },
     {
-     "file": "tests/limits_test.rego",
-     "test": "test_retention_limit_from_field"
+     "file": "tests/resources_test.rego",
+     "test": "test_unlimited_retention_never_passes"
+    },
+    {
+     "file": "tests/resources_test.rego",
+     "test": "test_update_is_checked_on_effective_state"
     }
    ]
   },
   {
+   "acceptedGrantKinds": [],
    "bundle": "changes",
    "bypassable": false,
+   "constraintKey": "PARTITIONS_CREATED",
    "description": "Plans creating at least approvals.highImpactPartitionThreshold partitions require approval.",
+   "evaluationScope": "PLAN",
    "exemptable": false,
-   "fixtures": [
-    "plan-partitions-over-plan-limit"
-   ],
+   "fixtures": [],
    "kind": "APPROVAL",
+   "legacyComparisonStrategy": "NOT_EXEMPTABLE",
    "locations": [
     {
      "file": "bundles/changes/approval.rego",
      "kind": "approval",
-     "line": 18
+     "line": 26
     }
    ],
    "policyId": "HIGH_IMPACT_CHANGE_REQUIRES_APPROVAL",
    "reads": [
-    "actions[]",
-    "configuration.approvals.highImpactPartitionThreshold",
-    "plan.planId"
+    "configuration.parameters.approvals.highImpactPartitionThreshold",
+    "facts.actionFacts[].after",
+    "plan.actions[]",
+    "plan.id"
    ],
    "resourceType": "PLAN",
    "section": "approvals",
+   "semanticsVersion": "1",
    "severity": "REQUIRE_APPROVAL",
    "shadowable": true,
    "stages": [
@@ -1004,33 +1190,43 @@
    ],
    "tests": [
     {
-     "file": "tests/approval_test.rego",
+     "file": "tests/changes_test.rego",
      "test": "test_high_impact_plan_requires_approval"
+    },
+    {
+     "file": "tests/core_test.rego",
+     "test": "test_manifest_stage_declares_plan_only_policies_deferred"
     }
    ]
   },
   {
+   "acceptedGrantKinds": [
+    "PRINCIPAL_EXCEPTION"
+   ],
    "bundle": "changes",
    "bypassable": true,
+   "constraintKey": "ENVIRONMENT_ALLOWED",
    "description": "Identity pool deletion is only allowed in destructive.identityPoolDeleteAllowedEnvironments.",
+   "evaluationScope": "RESOURCE",
    "exemptable": true,
    "fixtures": [],
    "kind": "VIOLATION",
+   "legacyComparisonStrategy": "NOT_EXEMPTABLE",
    "locations": [
     {
      "file": "bundles/changes/destructive.rego",
      "kind": "violation",
-     "line": 23
+     "line": 13
     }
    ],
    "policyId": "IDENTITY_POOL_DELETE_RESTRICTED",
    "reads": [
-    "actions[]",
-    "configuration.destructive.identityPoolDeleteAllowedEnvironments",
-    "environment"
+    "plan.actions[]",
+    "request.environmentId"
    ],
    "resourceType": "IDENTITY_POOL",
    "section": "destructive",
+   "semanticsVersion": "1",
    "severity": "DENY",
    "shadowable": true,
    "stages": [
@@ -1038,36 +1234,45 @@
    ],
    "tests": [
     {
-     "file": "tests/destructive_test.rego",
-     "test": "test_identity_pool_delete_restricted"
+     "file": "tests/changes_test.rego",
+     "test": "test_removals_restricted_by_environment"
+    },
+    {
+     "file": "tests/core_test.rego",
+     "test": "test_manifest_stage_declares_plan_only_policies_deferred"
     }
    ]
   },
   {
+   "acceptedGrantKinds": [],
    "bundle": "changes",
    "bypassable": false,
+   "constraintKey": "SENSITIVE_ENVIRONMENT_DELETE",
    "description": "Deleting a topic in a sensitive environment requires approval when approvals.productionTopicDeletion is true.",
+   "evaluationScope": "RESOURCE",
    "exemptable": false,
    "fixtures": [
     "plan-prod-topic-deletion-requires-approval"
    ],
    "kind": "APPROVAL",
+   "legacyComparisonStrategy": "NOT_EXEMPTABLE",
    "locations": [
     {
      "file": "bundles/changes/approval.rego",
      "kind": "approval",
-     "line": 8
+     "line": 11
     }
    ],
    "policyId": "PROD_TOPIC_DELETE_REQUIRES_APPROVAL",
    "reads": [
-    "actions[]",
-    "configuration.approvals.productionTopicDeletion",
-    "configuration.approvals.sensitiveEnvironments",
-    "environment"
+    "configuration.parameters.approvals.productionTopicDeletion",
+    "configuration.parameters.approvals.sensitiveEnvironments",
+    "plan.actions[]",
+    "request.environmentId"
    ],
    "resourceType": "TOPIC",
    "section": "approvals",
+   "semanticsVersion": "1",
    "severity": "REQUIRE_APPROVAL",
    "shadowable": true,
    "stages": [
@@ -1075,45 +1280,63 @@
    ],
    "tests": [
     {
-     "file": "tests/approval_test.rego",
-     "test": "test_prod_topic_delete_requires_approval"
+     "file": "tests/changes_test.rego",
+     "test": "test_matching_evidence_satisfies_the_requirement"
     },
     {
-     "file": "tests/approval_test.rego",
-     "test": "test_switch_disables_prod_delete_approval"
+     "file": "tests/changes_test.rego",
+     "test": "test_production_topic_deletion_requires_approval"
     },
     {
-     "file": "tests/decision_test.rego",
-     "test": "test_require_approval_when_no_violation"
+     "file": "tests/changes_test.rego",
+     "test": "test_quorum_counts_distinct_approvers"
     },
     {
-     "file": "tests/decision_test.rego",
-     "test": "test_shadow_approval_does_not_require_approval"
+     "file": "tests/changes_test.rego",
+     "test": "test_requirement_settings_come_from_parameters"
+    },
+    {
+     "file": "tests/changes_test.rego",
+     "test": "test_shadow_approval_policy_opens_no_requirement"
+    },
+    {
+     "file": "tests/core_test.rego",
+     "test": "test_manifest_stage_declares_plan_only_policies_deferred"
+    },
+    {
+     "file": "tests/exceptions_test.rego",
+     "test": "test_exception_never_waives_an_approval"
     }
    ]
   },
   {
+   "acceptedGrantKinds": [
+    "PRINCIPAL_EXCEPTION"
+   ],
    "bundle": "changes",
    "bypassable": true,
+   "constraintKey": "ENVIRONMENT_ALLOWED",
    "description": "Revoking bindings is only allowed in destructive.rbacRevokeAllowedEnvironments.",
+   "evaluationScope": "RESOURCE",
    "exemptable": true,
    "fixtures": [],
    "kind": "VIOLATION",
+   "legacyComparisonStrategy": "NOT_EXEMPTABLE",
    "locations": [
     {
      "file": "bundles/changes/destructive.rego",
      "kind": "violation",
-     "line": 15
+     "line": 13
     }
    ],
    "policyId": "RBAC_REVOKE_RESTRICTED",
    "reads": [
-    "actions[]",
-    "configuration.destructive.rbacRevokeAllowedEnvironments",
-    "environment"
+    "plan.actions[]",
+    "request.environmentId"
    ],
    "resourceType": "RBAC",
    "section": "destructive",
+   "semanticsVersion": "1",
    "severity": "DENY",
    "shadowable": true,
    "stages": [
@@ -1121,79 +1344,94 @@
    ],
    "tests": [
     {
-     "file": "tests/decision_test.rego",
-     "test": "test_action_scoped_exception_at_plan_stage"
+     "file": "tests/changes_test.rego",
+     "test": "test_removals_restricted_by_environment"
     },
     {
-     "file": "tests/destructive_test.rego",
-     "test": "test_rbac_revoke_restricted_in_production"
+     "file": "tests/core_test.rego",
+     "test": "test_manifest_stage_declares_plan_only_policies_deferred"
     }
    ]
   },
   {
+   "acceptedGrantKinds": [],
    "bundle": "changes",
    "bypassable": false,
+   "constraintKey": "SENSITIVE_ROLE",
    "description": "Granting rbac.sensitiveRoles in a sensitive environment requires approval when approvals.sensitiveRoleAssignment is true.",
+   "evaluationScope": "RESOURCE",
    "exemptable": false,
    "fixtures": [],
    "kind": "APPROVAL",
+   "legacyComparisonStrategy": "NOT_EXEMPTABLE",
    "locations": [
     {
      "file": "bundles/changes/approval.rego",
      "kind": "approval",
-     "line": 30
+     "line": 48
     }
    ],
    "policyId": "SENSITIVE_PERMISSION_REQUIRES_APPROVAL",
    "reads": [
-    "configuration.approvals.sensitiveEnvironments",
-    "configuration.approvals.sensitiveRoleAssignment",
-    "configuration.rbac.sensitiveRoles",
-    "environment",
-    "manifest.rbac, manifest.identityPools[].rbac"
+    "configuration.parameters.approvals.sensitiveEnvironments",
+    "configuration.parameters.approvals.sensitiveRoleAssignment",
+    "configuration.parameters.rbac.sensitiveRoles",
+    "manifest.rbac, manifest.identityPools[].rbac",
+    "request.environmentId"
    ],
    "resourceType": "RBAC",
    "section": "approvals",
+   "semanticsVersion": "1",
    "severity": "REQUIRE_APPROVAL",
    "shadowable": true,
    "stages": [
-    "REQUEST"
+    "MANIFEST"
    ],
-   "tests": [
-    {
-     "file": "tests/approval_test.rego",
-     "test": "test_sensitive_role_in_production_requires_approval"
-    }
-   ]
+   "tests": []
   },
   {
+   "acceptedGrantKinds": [
+    "PRINCIPAL_EXCEPTION"
+   ],
    "bundle": "changes",
    "bypassable": true,
+   "constraintKey": "ENVIRONMENT_ALLOWED",
    "description": "Topic deletion is only allowed in destructive.topicDeleteAllowedEnvironments.",
+   "evaluationScope": "RESOURCE",
    "exemptable": true,
    "fixtures": [],
    "kind": "VIOLATION",
+   "legacyComparisonStrategy": "NOT_EXEMPTABLE",
    "locations": [
     {
      "file": "bundles/changes/destructive.rego",
      "kind": "violation",
-     "line": 7
+     "line": 13
     }
    ],
    "policyId": "TOPIC_DELETE_RESTRICTED",
    "reads": [
-    "actions[]",
-    "configuration.destructive.topicDeleteAllowedEnvironments",
-    "environment"
+    "plan.actions[]",
+    "request.environmentId"
    ],
    "resourceType": "TOPIC",
    "section": "destructive",
+   "semanticsVersion": "1",
    "severity": "DENY",
    "shadowable": true,
    "stages": [
     "ACTION_PLAN"
    ],
-   "tests": []
+   "tests": [
+    {
+     "file": "tests/changes_test.rego",
+     "test": "test_removals_restricted_by_environment"
+    },
+    {
+     "file": "tests/core_test.rego",
+     "test": "test_manifest_stage_declares_plan_only_policies_deferred"
+    }
+   ]
   }
  ],
  "releases": {
@@ -1275,167 +1513,147 @@
   "bundles": 6,
   "bypassable": 16,
   "emittedNotCatalogued": [],
-  "fixtures": 8,
-  "hardDenies": 1,
-  "policies": 20,
-  "tests": 79,
+  "fixtures": 10,
+  "hardDenies": 2,
+  "policies": 21,
+  "tests": 87,
   "withoutLocation": []
  },
  "testFiles": [
   {
-   "bundle": "changes",
-   "file": "tests/approval_test.rego",
-   "package": "governance.changes.approval_test",
+   "bundle": null,
+   "file": "tests/changes_test.rego",
+   "package": "governance.changes_test",
    "tests": [
-    "test_prod_topic_delete_requires_approval",
+    "test_topic_deletion_allowed_where_enabled",
+    "test_removals_restricted_by_environment",
+    "test_production_topic_deletion_requires_approval",
+    "test_requirement_settings_come_from_parameters",
     "test_high_impact_plan_requires_approval",
-    "test_sensitive_role_in_production_requires_approval",
-    "test_switch_disables_prod_delete_approval"
+    "test_sensitive_role_requires_approval_bound_to_the_manifest",
+    "test_denial_wins_over_approval",
+    "test_shadow_approval_policy_opens_no_requirement",
+    "test_matching_evidence_satisfies_the_requirement",
+    "test_evidence_for_another_plan_does_not_count",
+    "test_requester_cannot_approve_own_request",
+    "test_expired_or_ineligible_evidence_does_not_count",
+    "test_quorum_counts_distinct_approvers"
    ]
   },
   {
    "bundle": "core",
-   "file": "tests/authz_test.rego",
-   "package": "governance.core.authz_test",
-   "tests": [
-    "test_admin_role_is_hard_deny",
-    "test_admin_role_hard_deny_at_plan_stage",
-    "test_pool_scoped_bindings_are_checked"
-   ]
-  },
-  {
-   "bundle": "core",
-   "file": "tests/catalog_test.rego",
-   "package": "governance.core.catalog_test",
-   "tests": [
-    "test_policy_ids_are_unique",
-    "test_every_entry_names_its_bundle",
-    "test_hard_deny_is_never_bypassable",
-    "test_approvals_are_never_bypassable",
-    "test_catalogue_has_the_expected_size",
-    "test_every_section_is_a_configuration_section",
-    "test_emitted_violations_are_catalogued",
-    "test_emitted_plan_violations_are_catalogued",
-    "test_emitted_plan_approvals_are_catalogued"
-   ]
-  },
-  {
-   "bundle": "core",
-   "file": "tests/composition_test.rego",
-   "package": "governance.core.composition_test",
+   "file": "tests/core_test.rego",
+   "package": "governance.core_test",
    "tests": [
     "test_ready_with_all_bundles",
-    "test_missing_bundle_is_not_ready",
-    "test_missing_bundle_yields_error_decision",
-    "test_incompatible_contract_major_is_not_ready",
+    "test_clean_manifest_is_complete_and_allowed",
+    "test_missing_bundle_is_incomplete_and_denied",
+    "test_incompatible_contract_major_is_incomplete",
     "test_minor_contract_difference_is_compatible",
-    "test_clean_manifest_allows_when_ready"
+    "test_admin_role_is_never_exemptable",
+    "test_admin_role_in_plan_action",
+    "test_inactive_team_is_denied",
+    "test_incomplete_facts_fail_closed",
+    "test_missing_action_facts_fail_closed",
+    "test_unknown_operation_fails_closed",
+    "test_plan_stage_without_plan_fails_closed",
+    "test_empty_plan_is_allowed_when_complete",
+    "test_one_denied_action_denies_the_plan",
+    "test_detection_and_decision_report_the_same_findings",
+    "test_manifest_stage_declares_plan_only_policies_deferred",
+    "test_finding_keys_are_unique",
+    "test_catalogue_covers_every_emitted_policy",
+    "test_catalogue_entries_are_consistent"
    ]
   },
   {
-   "bundle": "core",
-   "file": "tests/decision_test.rego",
-   "package": "governance.core.decision_test",
+   "bundle": null,
+   "file": "tests/exceptions_test.rego",
+   "package": "governance.exceptions_test",
    "tests": [
-    "test_allow_clean_manifest",
-    "test_deny_on_violation",
-    "test_exception_exempts_bypassable_violation",
-    "test_exception_resource_scope_must_match",
-    "test_exception_principal_scope",
-    "test_exception_never_exempts_hard_deny",
-    "test_hard_deny_suppresses_approvals",
-    "test_require_approval_when_no_violation",
-    "test_deny_takes_precedence_over_approval",
-    "test_action_scoped_exception_at_plan_stage",
-    "test_output_is_deterministically_ordered",
-    "test_shadow_violation_never_blocks",
-    "test_shadow_does_not_hide_an_enforced_violation",
-    "test_shadow_hard_deny_does_not_block_nor_suppress_approvals",
-    "test_shadow_approval_does_not_require_approval",
-    "test_violation_without_enforcement_field_still_blocks"
+    "test_exception_exempts_the_finding_and_names_the_grant",
+    "test_exception_for_another_policy_does_not_apply",
+    "test_exception_outside_its_validity_does_not_apply",
+    "test_exception_scope_selectors",
+    "test_exception_operations_apply_to_plan_findings",
+    "test_exception_subjects",
+    "test_exception_constraint_and_semantics_must_match",
+    "test_lowest_exception_id_is_chosen",
+    "test_exception_never_waives_an_approval",
+    "test_existing_name_is_preserved_by_its_exemption",
+    "test_exemption_covers_only_its_own_constraint",
+    "test_recreated_resource_gets_no_legacy_exemption",
+    "test_exemption_must_be_in_force_and_of_this_team",
+    "test_legacy_retention_may_improve_but_not_regress",
+    "test_drift_does_not_enlarge_the_exemption",
+    "test_unlimited_retention_is_never_an_improvement",
+    "test_a_compliant_value_raises_no_finding",
+    "test_exempted_name_is_deferred_at_admission",
+    "test_legacy_exemption_is_preferred_over_an_exception",
+    "test_comparison_strategies"
    ]
   },
   {
-   "bundle": "changes",
-   "file": "tests/destructive_test.rego",
-   "package": "governance.changes.destructive_test",
-   "tests": [
-    "test_topic_delete_allowed_everywhere_in_fixture",
-    "test_rbac_revoke_restricted_in_production",
-    "test_identity_pool_delete_restricted",
-    "test_creates_are_not_destructive",
-    "test_not_evaluated_at_request_stage"
-   ]
-  },
-  {
-   "bundle": "resources",
-   "file": "tests/limits_test.rego",
-   "package": "governance.resources.limits_test",
-   "tests": [
-    "test_within_limits",
-    "test_too_many_topics",
-    "test_partitions_env_override",
-    "test_retention_limit_from_field",
-    "test_retention_limit_from_config_and_infinite"
-   ]
-  },
-  {
-   "bundle": "manifests",
+   "bundle": null,
    "file": "tests/manifests_test.rego",
    "package": "governance.manifests_test",
    "tests": [
-    "test_no_conflicts",
-    "test_topic_owned_by_other_repository",
-    "test_ownership_entries_for_undeclared_resources_are_ignored",
-    "test_identity_pool_owned_by_other_repository",
-    "test_create_action_for_owned_topic_at_plan_stage",
-    "test_repository_owned_by_other_team"
+    "test_topic_owned_by_another_repository",
+    "test_own_or_unrelated_resources_are_fine",
+    "test_created_resource_owned_elsewhere_at_plan_stage",
+    "test_declared_pool_owned_elsewhere",
+    "test_repository_owned_by_another_team"
    ]
   },
   {
-   "bundle": "naming",
+   "bundle": null,
    "file": "tests/naming_test.rego",
    "package": "governance.naming_test",
    "tests": [
-    "test_valid_name_passes",
+    "test_compliant_topic_passes",
     "test_pattern_violation",
-    "test_authorized_prefix_required",
-    "test_any_authorized_prefix_matches",
-    "test_no_authorized_prefix_matches",
-    "test_prefix_match_is_case_insensitive",
-    "test_empty_prefix_list_denies_every_topic",
-    "test_prefix_rule_disabled_by_configuration",
-    "test_env_restriction_in_production",
-    "test_env_restriction_not_in_development",
-    "test_naming_not_evaluated_at_plan_stage",
-    "test_shadow_mode_is_reported_on_the_violation"
+    "test_prefix_violation_names_the_prefixes",
+    "test_either_of_two_prefixes_passes",
+    "test_prefix_of_another_environment_does_not_apply",
+    "test_no_prefix_configured_denies",
+    "test_prefix_not_required_when_switched_off",
+    "test_environment_restriction",
+    "test_plan_checks_effective_name_of_created_and_updated_topics",
+    "test_created_topic_accepts_no_legacy_grant",
+    "test_shadow_policy_is_reported_and_never_blocks",
+    "test_missing_naming_parameter_fails_closed"
    ]
   },
   {
-   "bundle": "quotas",
+   "bundle": null,
    "file": "tests/quotas_test.rego",
    "package": "governance.quotas_test",
    "tests": [
-    "test_no_quota_means_unlimited",
-    "test_projected_within_quota",
-    "test_two_repositories_cannot_jointly_exceed_quota",
-    "test_reservations_of_other_plans_count",
-    "test_negative_delta_frees_capacity",
-    "test_each_exceeded_key_is_reported",
-    "test_quota_applies_at_plan_stage_too",
-    "test_plan_partition_budget"
+    "test_within_quota",
+    "test_quota_exceeded_after_the_change",
+    "test_execution_peak_decides",
+    "test_quota_is_checked_at_admission_when_usage_is_known",
+    "test_limit_without_usage_is_missing_context_at_plan_stage",
+    "test_partitions_added_by_one_plan",
+    "test_update_without_more_partitions_adds_nothing"
    ]
   },
   {
-   "bundle": "resources",
-   "file": "tests/rbac_test.rego",
-   "package": "governance.resources.rbac_test",
+   "bundle": null,
+   "file": "tests/resources_test.rego",
+   "package": "governance.resources_test",
    "tests": [
-    "test_allowed_role_passes",
-    "test_unknown_role_denied_bypassable",
-    "test_environment_restriction",
-    "test_team_role_restriction",
-    "test_team_configuration_allowed_roles_override_configuration"
+    "test_too_many_topics",
+    "test_partitions_limit_with_environment_override",
+    "test_retention_from_field_or_config",
+    "test_unlimited_retention_never_passes",
+    "test_update_is_checked_on_effective_state",
+    "test_created_topic_over_partition_limit_at_plan_stage",
+    "test_role_not_allowed",
+    "test_role_restricted_in_environment",
+    "test_team_roles_from_team_parameters",
+    "test_team_roles_fall_back_to_global_list",
+    "test_pool_scoped_bindings_are_checked"
    ]
   }
  ]

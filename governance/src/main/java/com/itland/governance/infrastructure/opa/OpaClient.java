@@ -23,12 +23,14 @@ import java.util.concurrent.TimeoutException;
 /**
  * Thin, fail-closed client for the OPA Data API. Transient failures (connection, timeout, 5xx) are retried
  * a bounded number of times; everything else is surfaced as {@link OpaException}. An absent result means
- * the policy bundle is not loaded and is treated as an error, never as approval.
+ * the policy bundles are not loaded and is treated as an error, never as approval.
  */
 @Component
 public class OpaClient {
 
   private static final Logger log = LoggerFactory.getLogger(OpaClient.class);
+
+  private static final tools.jackson.databind.json.JsonMapper MAPPER = tools.jackson.databind.json.JsonMapper.builder().build();
 
   private final WebClient client;
   private final GovernanceProperties.Opa opa;
@@ -44,25 +46,61 @@ public class OpaClient {
         .build();
   }
 
-  public Mono<OpaEvaluation> evaluate(Map<String, Object> input) {
+  /** Detection pass: raw findings, obligations and coverage of {@code governance.core.evaluation.violations}. */
+  public Mono<OpaDocuments.Answer<OpaDocuments.Detection>> detect(Map<String, Object> input) {
+    return query("/violations", input, OpaDocuments.Detection.class);
+  }
+
+  /** Final pass: {@code governance.core.evaluation.decision}, the same rules with grants and approval evidence applied. */
+  public Mono<OpaDocuments.Answer<OpaDocuments.Final>> decide(Map<String, Object> input) {
+    return query("/decision", input, OpaDocuments.Final.class);
+  }
+
+  /**
+   * One Data API query with provenance (the bundle revisions that answered) and strict built-in errors (a failing
+   * built-in fails the query instead of making a rule silently undefined). HTTP 200 without {@code result} means the
+   * document is undefined, which is an error and never an empty finding list.
+   */
+  private <T> Mono<OpaDocuments.Answer<T>> query(String document, Map<String, Object> input, Class<T> type) {
     return client.post()
-        .uri(b -> b.path(opa.decisionPath()).queryParam("provenance", "true").build())
+        .uri(b -> b.path(opa.evaluationPath() + document).queryParam("provenance", "true").queryParam("strict-builtin-errors", "true").build())
         .contentType(MediaType.APPLICATION_JSON)
         .bodyValue(Map.of("input", input))
         .retrieve()
-        .onStatus(HttpStatusCode::is5xxServerError, r -> r.createException().map(e -> new OpaException("OPA server error " + r.statusCode(), e, true)))
-        .onStatus(HttpStatusCode::isError, r -> r.createException().map(e -> new OpaException("OPA rejected the query: " + r.statusCode(), e, false)))
-        .bodyToMono(OpaEvaluation.class)
+        .onStatus(HttpStatusCode::is5xxServerError, r -> r.createException().map(e -> new OpaException("OPA server error " + r.statusCode() + ": " + brief(e), e, !evaluationError(e))))
+        .onStatus(HttpStatusCode::isError, r -> r.createException().map(e -> new OpaException("OPA rejected the query: " + r.statusCode() + ": " + brief(e), e, false)))
+        .bodyToMono(tools.jackson.databind.JsonNode.class)
         .onErrorMap(OpaClient::mapError)
         .retryWhen(Retry.backoff(opa.maxRetries(), opa.retryBackoff())
             .filter(e -> e instanceof OpaException oe && oe.transientFailure())
             .onRetryExhaustedThrow((spec, signal) -> signal.failure()))
-        .flatMap(evaluation -> {
-          if (evaluation == null || evaluation.result() == null || evaluation.result().decision() == null) {
-            return Mono.error(new OpaException("OPA returned no decision: policy bundle not loaded", false));
+        .flatMap(body -> {
+          tools.jackson.databind.JsonNode result = body.get("result");
+          if (result == null || result.isNull() || !result.isObject()) {
+            return Mono.error(new OpaException("OPA returned no result for " + opa.evaluationPath() + document + ": the policy bundles are not loaded", false));
           }
-          return Mono.just(evaluation);
+          try {
+            T parsed = MAPPER.treeToValue(result, type);
+            OpaDocuments.Provenance provenance = body.has("provenance") ? MAPPER.treeToValue(body.get("provenance"), OpaDocuments.Provenance.class) : null;
+            String decisionId = body.has("decision_id") ? body.get("decision_id").asString() : null;
+            return Mono.just(new OpaDocuments.Answer<>(parsed, OpaDocuments.revisions(provenance), decisionId, MAPPER.writeValueAsString(result)));
+          } catch (RuntimeException e) {
+            return Mono.error(new OpaException("OPA result does not follow output contract 3: " + e.getMessage(), e, false));
+          }
         });
+  }
+
+  /** OPA answers 500 with code "internal_error" when the evaluation itself failed (a built-in error); retrying cannot help. */
+  private static boolean evaluationError(WebClientResponseException e) {
+    String body = e.getResponseBodyAsString();
+    return body != null && (body.contains("eval_builtin_error") || body.contains("eval_conflict_error") || body.contains("eval_type_error"));
+  }
+
+  private static String brief(WebClientResponseException e) {
+    String body = e.getResponseBodyAsString();
+    if (body == null) return "";
+    String flat = body.replaceAll("\\s+", " ").trim();
+    return flat.length() <= 300 ? flat : flat.substring(0, 300);
   }
 
   /** Revision per bundle name OPA currently runs, from data.system.bundles.<name>.manifest.revision. Empty when none is loaded. */

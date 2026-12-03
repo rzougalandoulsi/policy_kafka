@@ -40,7 +40,7 @@
         <directory>opa</directory>
         <targetPath>opa</targetPath>
         <includes>
-          <include>*.schema.json</include>
+          <include>**/*.schema.json</include>
         </includes>
       </resource>
     </resources>

@@ -52,8 +52,8 @@ Every error response carries the same body:
 | 409 | `STATE_CONFLICT` | Illegal state transition, or the workflow task behind the approval is gone. | |
 | 409 | `TEAM_CONFIGURATION_EXTERNAL` | Team row is owned by an external registry and the write did not take ownership back. | |
 | 409 | `TEAM_NOT_ACTIVE` | Submission for a team whose governance profile is `PENDING_REGISTRATION`, `SUSPENDED` or `DISABLED`. | |
-| 412 | `REVISION_MISMATCH` | `If-Match` does not carry the current revision of the team or quota definition. The current one is in `ETag`. | |
-| 428 | `REVISION_REQUIRED` | A replacing change (profile edit, quota override, existing quota definition) was sent without `If-Match`. | |
+| 412 | `REVISION_MISMATCH` | `If-Match` (or `expectedRevision`) does not carry the current revision of the team, quota definition, exception or resource exemption. The current one is in `ETag`. | |
+| 428 | `REVISION_REQUIRED` | A replacing change (profile edit, quota override, existing quota definition, resource exemption revocation) was sent without the expected revision. | |
 | 409 | `POLICY_SOURCE_IS_GIT` | Bundle upload, activate or rollback called in release mode. | |
 | 503 | `POLICY_EVALUATION_UNAVAILABLE` | Submission recorded but OPA could not evaluate it. Retry with the same key. `Retry-After: 10`. | `requestId`, `decisionId` |
 | 503 | `POLICY_ENGINE_UNAVAILABLE` | OPA unreachable on any other call (catalogue, approval revalidation). `Retry-After: 10`. | |
@@ -153,7 +153,7 @@ went stale while it waited for an approval, the request ends as `FAILED` with `P
 | `GET /api/v2/requests/{id}/plans` | Every plan attempt, oldest first: `{id, attempt, externalPlanId, digest, manifestDigest, status, validUntil, createdAt, updatedAt}`. Plan status: `PROPOSED`, `STALE`, `EXPIRED`, `SUPERSEDED`, `DISCARDED`, `DISPATCHED`, `EXECUTING`, `SUCCEEDED`, `PARTIALLY_FAILED`, `FAILED`. |
 | `GET /api/v2/requests/{id}/plan` | The current plan: `{plan, stateVersion, actions[]}`. 404 before a plan exists. |
 | `GET /api/v2/requests/{id}/decisions` | As v1. |
-| `GET /api/v2/requests/{id}/findings` | Findings of the most recent evaluation: `{decisionId, stage, outcome, page, size, total, findings[]}`. Query: `page` (from 0), `size` (1 to 200, default 50), `policyId`, `disposition` (`BLOCKING`, `EXEMPTED`, `WARNING`). 404 before the first evaluation. |
+| `GET /api/v2/requests/{id}/findings` | Findings of the most recent evaluation: `{decisionId, stage, outcome, page, size, total, findings[]}`. Query: `page` (from 0), `size` (1 to 200, default 50), `policyId`, `disposition` (`BLOCKING`, `EXEMPTED`, `WARNING`, `SHADOW`, `DEFERRED`). 404 before the first evaluation. |
 
 Read access follows v1: the requester, members of the team, approvers, auditors and administrators.
 
@@ -233,7 +233,7 @@ selection is an expectation; it installs nothing in OPA.
 
 ### Policy catalogue
 
-`GET /api/v1/admin/policies` (auditor) returns an array relayed from OPA's `data.governance.core.policy_catalog`. Each entry: `policyId`, `bundle`, `kind` (VIOLATION or APPROVAL), `section`, `severity`, `bypassable`, `stages`, `resourceType`, `description`. Empty when no bundle is loaded; 503 `POLICY_ENGINE_UNAVAILABLE` when OPA is unreachable.
+`GET /api/v1/admin/policies` (auditor) returns an array relayed from OPA's `data.governance.core.policy_catalog`. Each entry: `policyId`, `bundle`, `kind` (VIOLATION or APPROVAL), `section`, `severity`, `bypassable`, `stages` (`MANIFEST`, `ACTION_PLAN`), `resourceType`, `semanticsVersion`, `constraintKey`, `acceptedGrantKinds` (`PRINCIPAL_EXCEPTION`, `RESOURCE_LEGACY`; empty for a hard denial or an approval), `legacyComparisonStrategy`, `evaluationScope`, `description`. `bypassable` is true when the policy accepts at least one grant kind. Empty when no bundle is loaded; 503 `POLICY_ENGINE_UNAVAILABLE` when OPA is unreachable.
 
 ### Approval configuration
 
@@ -243,16 +243,19 @@ selection is an expectation; it installs nothing in OPA.
 | `POST /api/v1/admin/approval-configurations` | admin | `{ "approverRoles": ["governance-approver"], "requiredApprovals": 1..10, "separationOfDuties": true, "ttlHours": 1..720 }` | ApprovalConfiguration; audited as APPROVAL_CONFIGURATION_CREATED |
 | `POST /api/v1/admin/approval-configurations/{id}/activate` | admin | | the now active ApprovalConfiguration |
 
-## Administration: scoped exceptions
+## Administration: ordinary exceptions
 
-Time-boxed exemptions from one bypassable policy. Clients can never supply exceptions in a manifest.
+An ordinary exception is an explicit, expiring permission for one subject (a principal, or the whole team) to deviate
+from one policy inside a scope. Clients can never supply one in a manifest. It lifts a denial only when the policy
+accepts the grant kind `PRINCIPAL_EXCEPTION` (see the policy catalogue), and it never lifts an approval requirement.
 
 | Method and path | Role | Body or query | Returns |
 |---|---|---|---|
-| `GET /api/v1/admin/exceptions` | auditor | `teamId` (optional), `includeInactive` (default false) | array of [PolicyException](#policyexception) |
-| `GET /api/v1/admin/exceptions/{id}` | auditor | | PolicyException |
-| `POST /api/v1/admin/exceptions` | admin | see below | PolicyException |
-| `DELETE /api/v1/admin/exceptions/{id}?reason=` | admin | `reason` optional | the revoked PolicyException (idempotent) |
+| `GET /api/v1/admin/exceptions` | auditor | `teamId`, `policyId`, `status` (`PENDING`, `ACTIVE`, `REVOKED`), `includeInactive` (default false: active and unexpired only) | array of [PolicyException](#policyexception) |
+| `GET /api/v1/admin/exceptions/{id}` | auditor | | PolicyException, revision in `ETag` |
+| `POST /api/v1/admin/exceptions` | admin | see below | PolicyException, revision in `ETag` |
+| `POST /api/v1/admin/exceptions/{id}/revoke` | admin | `{ "reason": string, "expectedRevision": long? }`; the expected revision may also come in `If-Match` | the revoked PolicyException; 412 `REVISION_MISMATCH` when the revision is stale; idempotent once revoked |
+| `DELETE /api/v1/admin/exceptions/{id}?reason=` | admin | `reason` optional | the revoked PolicyException (idempotent, no revision check; kept for the admin console) |
 
 Create body:
 
@@ -265,11 +268,49 @@ Create body:
   "resourcePattern": "orders.*",
   "actionTypes": [],
   "expiresAt": "2026-12-31T00:00:00Z",
-  "reason": "required"
+  "reason": "required",
+  "constraintKey": "*",
+  "resourceType": null,
+  "repositories": [],
+  "stages": [],
+  "operations": [],
+  "validFrom": null
 }
 ```
 
-`principalId` null means any principal of the team. `environment` is `*` or one environment. `resourcePattern` is a glob on the resource name. Empty `actionTypes` means any action type.
+- `principalId` null grants the whole team; otherwise the one principal.
+- `environment` is `*` or one environment; `repositories` empty means any repository of the team.
+- `resourcePattern` selects by resource name and is `*` (anything), a literal name (exactly that one) or a prefix
+  ending with `*`. Any other glob is refused with 400: Governance and the policies would have to agree on its meaning.
+- `constraintKey` is one constraint of the policy (`constraintKey` in the policy catalogue) or `*` for all of them.
+- `stages` (`MANIFEST`, `ACTION_PLAN`) and `operations` (`CREATE`, `UPDATE`, `DELETE`) restrict the grant when not
+  empty. `actionTypes` of the earlier contract (`TOPIC_DELETE`, `RBAC_ASSIGN`, ...) are folded into `operations`.
+  A finding on the manifest has no operation yet, so an operation restriction does not exclude it.
+- `expiresAt` is required, in the future and at most 365 days ahead. `validFrom` defaults to now.
+
+An exception that existed before this contract with a wider glob is kept with status `PENDING` and a `reviewNote`: it
+applies to nothing until an administrator replaces it with exact or prefix exceptions. An `ACTIVE` exception past its
+expiry applies to nothing either; no job has to touch the row.
+
+## Administration: resource exemptions
+
+A resource exemption is the accepted, already existing non-compliance of one resource lifetime (team, resource type,
+canonical key, incarnation), with one rule per exempted violation (policy, constraint, property, comparison strategy,
+tolerated condition). It lets an existing resource keep or improve its condition; it never covers a new resource, a
+recreated one (another incarnation) or a worse value. Enrolling existing resources is a separate procedure: there is no
+endpoint that creates an exemption.
+
+| Method and path | Role | Body or query | Returns |
+|---|---|---|---|
+| `GET /api/v1/admin/resource-exemptions` | auditor | `teamId`, `status` (`ACTIVE`, `RETIRED`, `REVOKED`) | array of [ResourceExemption](#resourceexemption) with their rules |
+| `GET /api/v1/admin/resource-exemptions/{id}` | auditor | | ResourceExemption, revision in `ETag` |
+| `POST /api/v1/admin/resource-exemptions/{id}/revoke` | admin | `{ "reason": "required", "expectedRevision": long? }`; the expected revision may also come in `If-Match` | the revoked ResourceExemption with its rules revoked; 428 `REVISION_REQUIRED` without a revision, 412 `REVISION_MISMATCH` when stale; idempotent once revoked; audited as `RESOURCE_EXEMPTION_REVOKED` |
+
+How an exemption acts on a request: while the manifest is admitted, a denial that an active rule names is not refused
+but deferred to the plan stage (`disposition: DEFERRED`), because only the plan says whether the resource exists. At
+the plan stage the rule lifts the finding only for an update of the same incarnation whose effective value keeps
+(`PRESERVE_EXACT`) or improves (`MAXIMUM_BOUND`, `MINIMUM_BOUND`, `PERMISSION_SUBSET`) the tolerated condition. A plan
+that creates the resource gets no legacy grant and is rejected.
 
 ## Administration: team configuration and usage
 
@@ -418,13 +459,22 @@ PolicyViolation {
   "policyId": string, "severity": "HARD_DENY" | "DENY", "message": string,
   "resourceType": string, "resourceName": string,
   "bypassable": bool, "exempted": bool, "exceptionId": string?,
-  "enforcement": "enforce" | "shadow"
+  "enforcement": "enforce" | "shadow",
+  "disposition": "BLOCKING" | "EXEMPTED" | "WARNING" | "SHADOW" | "DEFERRED" | null,
+  "findingKey": string?
 }
 ApprovalRequirement {
   "policyId": string, "message": string, "resourceType": string, "resourceName": string,
   "enforcement": "enforce" | "shadow"
 }
 ```
+
+`disposition` says what the evaluation did with the violation: `BLOCKING` denies the request, `EXEMPTED` was lifted by
+the grant in `exceptionId` (an exception id or a resource exemption rule id), `SHADOW` belongs to a policy in shadow
+mode, `DEFERRED` was left to the plan stage at admission because an active resource exemption names it. `severity` is
+`HARD_DENY` when the policy accepts no grant. `disposition` and `findingKey` are null on decisions recorded before
+contract 3.0. In a `TEAM_QUOTA_EXCEEDED` violation `resourceName` is the quota key (`topics`, `topicPartitions`, ...)
+and the message names the metric (`TOPICS`, `TOPIC_PARTITIONS`, ...).
 
 ### ProposedPlan
 
@@ -500,10 +550,36 @@ ApprovalRequirement {
 ### PolicyException
 
 ```
-{ "id": string, "policyId": string, "principalId": string?, "teamId": string, "environment": string,
-  "resourcePattern": string?, "actionTypes": [string], "reason": string, "expiresAt": instant,
-  "createdBy": string, "createdAt": instant, "revokedBy": string?, "revokedAt": instant?, "revokeReason": string? }
+{ "id": string, "policyId": string, "policySemanticsVersion": string, "constraintKey": string,
+  "teamId": string, "subjectType": "PRINCIPAL" | "TEAM", "subject": { "teamId": string } | { "subject": string },
+  "scope": { "schemaVersion": 1,
+             "environments": { "mode": "ANY" } | { "mode": "EXACT", "ids": [string] },
+             "repositories": { "mode": "ANY" } | { "mode": "EXACT", "ids": [string] },
+             "resourceType": string?, "resourceSelector": { "type": "ANY" | "EXACT" | "PREFIX", "value": string? },
+             "stages": [string]?, "operations": [string]? },
+  "validFrom": instant, "expiresAt": instant, "status": "PENDING" | "ACTIVE" | "REVOKED", "revision": long,
+  "reviewNote": string?, "reason": string, "createdBy": string, "createdAt": instant,
+  "revokedBy": string?, "revokedAt": instant?, "revokeReason": string?,
+  "principalId": string?, "environment": string, "resourcePattern": string?, "actionTypes": [string] }
 ```
+
+The last four fields are the ones the earlier contract had; `subject` and `scope` are what the policies evaluate.
+
+### ResourceExemption
+
+```
+{ "id": string, "teamId": string, "resourceType": string, "resourceKey": string, "incarnationId": string,
+  "originalRepositoryId": string?, "status": "ACTIVE" | "RETIRED" | "REVOKED", "revision": long,
+  "evidenceReference": string, "createdAt": instant, "retiredAt": instant?, "revokedAt": instant?, "revokeReason": string?,
+  "rules": [ { "id": string, "resourceExemptionId": string, "policyId": string, "policySemanticsVersion": string,
+               "constraintKey": string, "propertyPath": string,
+               "comparisonStrategy": "PRESERVE_EXACT" | "MAXIMUM_BOUND" | "MINIMUM_BOUND" | "PERMISSION_SUBSET",
+               "toleratedCondition": any, "status": "ACTIVE" | "REMEDIATED" | "RETIRED" | "REVOKED",
+               "validFrom": instant, "expiresAt": instant?, "revision": long, "updatedAt": instant } ] }
+```
+
+`resourceKey` is the canonical key of the resource (`<environment>/<name>` for a topic). `originalRepositoryId` is
+provenance only: the exemption follows the resource inside the team, not the repository.
 
 ### TeamConfiguration
 

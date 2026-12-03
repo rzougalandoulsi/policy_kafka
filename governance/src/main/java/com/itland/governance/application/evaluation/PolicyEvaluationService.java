@@ -1,25 +1,30 @@
 package com.itland.governance.application.evaluation;
 
-import com.itland.governance.application.exceptions.ExceptionResolver;
 import com.itland.governance.application.policy.PolicyConfigurationService;
 import com.itland.governance.application.teams.TeamConfigurationService;
+import com.itland.governance.application.teams.TeamGovernanceService;
 import com.itland.governance.application.usage.UsageProjector;
 import com.itland.governance.configuration.Blocking;
 import com.itland.governance.configuration.GovernanceProperties;
+import com.itland.governance.configuration.Json;
+import com.itland.governance.domain.decision.ApprovalRequirement;
 import com.itland.governance.domain.decision.DecisionType;
+import com.itland.governance.domain.decision.EvaluationEvidence;
 import com.itland.governance.domain.decision.GovernanceDecision;
 import com.itland.governance.domain.decision.GovernanceStage;
-import com.itland.governance.domain.exception.PolicyException;
+import com.itland.governance.domain.decision.PolicyViolation;
 import com.itland.governance.domain.policy.PolicyRelease;
 import com.itland.governance.domain.policy.PolicySnapshot;
 import com.itland.governance.domain.request.ManifestRequest;
 import com.itland.governance.domain.request.ProposedPlan;
 import com.itland.governance.domain.team.TeamConfiguration;
+import com.itland.governance.domain.team.TeamGovernance;
 import com.itland.governance.domain.usage.UsageSnapshot;
 import com.itland.governance.infrastructure.observability.GovernanceMetrics;
 import com.itland.governance.infrastructure.opa.OpaClient;
-import com.itland.governance.infrastructure.opa.OpaEvaluation;
+import com.itland.governance.infrastructure.opa.OpaDocuments;
 import com.itland.governance.infrastructure.opa.OpaException;
+import com.itland.platform.contracts.Digests;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -28,17 +33,25 @@ import reactor.core.publisher.Mono;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 /**
- * One OPA evaluation = one {@link GovernanceDecision}. Loads a consistent policy snapshot, the caller's valid
- * exceptions, the team configuration and the projected usage, calls OPA with input contract 2.0, aggregates
- * deterministically and verifies that OPA evaluated the active release with a supported contract major.
- * Any failure yields an ERROR decision (fail closed); it never throws for policy reasons.
+ * One evaluation attempt = one {@link GovernanceDecision}, obtained in two OPA passes over the same base context
+ * (input contract 3.0). The detection pass returns the raw findings; Governance then selects the grants those findings
+ * could accept ({@link ExemptionResolver}); the final pass re-evaluates every rule with the grants and returns the outcome. Both passes must run
+ * on the active release, on the same bundle revisions, and report a complete evaluation.
+ *
+ * <p>OPA decides. Governance checks the contract ({@link DecisionAggregator}) and keeps the evidence. Any failure
+ * (OPA unreachable, undefined document, missing bundle, parameter or fact, revision change between the passes,
+ * incoherent result) yields an ERROR decision: it never throws for policy reasons and never authorizes.
  */
 @Service
 public class PolicyEvaluationService {
@@ -47,120 +60,255 @@ public class PolicyEvaluationService {
 
   private final OpaClient opa;
   private final PolicyConfigurationService configurations;
-  private final ExceptionResolver exceptions;
+  private final ExemptionResolver grants;
   private final TeamConfigurationService teams;
+  private final TeamGovernanceService teamGovernance;
   private final UsageProjector usage;
   private final Blocking blocking;
   private final GovernanceMetrics metrics;
   private final GovernanceProperties.Opa opaProperties;
   private final GovernanceProperties.Usage usageProperties;
+  private final String issuer;
+  private final Json json;
   private final Clock clock;
 
-  public PolicyEvaluationService(OpaClient opa, PolicyConfigurationService configurations, ExceptionResolver exceptions,
-                                 TeamConfigurationService teams, UsageProjector usage, Blocking blocking,
-                                 GovernanceMetrics metrics, GovernanceProperties properties, Clock clock) {
+  public PolicyEvaluationService(OpaClient opa, PolicyConfigurationService configurations, ExemptionResolver grants,
+                                 TeamConfigurationService teams, TeamGovernanceService teamGovernance, UsageProjector usage, Blocking blocking,
+                                 GovernanceMetrics metrics, GovernanceProperties properties, Json json, Clock clock) {
     this.opa = opa;
     this.configurations = configurations;
-    this.exceptions = exceptions;
+    this.grants = grants;
     this.teams = teams;
+    this.teamGovernance = teamGovernance;
     this.usage = usage;
     this.blocking = blocking;
     this.metrics = metrics;
     this.opaProperties = properties.opa();
     this.usageProperties = properties.usage();
+    this.issuer = properties.security() == null || properties.security().issuerUri() == null ? "governance" : properties.security().issuerUri();
+    this.json = json;
     this.clock = clock;
+  }
+
+  /** What one attempt read before the first OPA call. */
+  private record Prepared(PolicySnapshot snapshot, TeamConfiguration team, String teamStatus,
+                          List<TeamGovernance.EffectiveLimit> limits, UsageSnapshot usage, Instant now) {}
+
+  /** Evidence gathered along one attempt; whatever exists when the attempt ends is stored with the decision. */
+  private static final class Trace {
+    final String decisionId = "dec-" + UUID.randomUUID();
+    final Instant started;
+    GovernanceStage stage;
+    ManifestRequest request;
+    String planId;
+    String digest;
+    PolicySnapshot snapshot;
+    Instant evaluationTime;
+    String baseContextJson;
+    String baseContextDigest;
+    String finalInputJson;
+    Map<String, Object> configurationRevisions = Map.of();
+    List<Map<String, Object>> grantVersions = List.of();
+    OpaDocuments.Answer<OpaDocuments.Detection> detection;
+    OpaDocuments.Answer<OpaDocuments.Final> result;
+
+    Trace(Instant started) {
+      this.started = started;
+    }
   }
 
   /** Stage 1: the manifest as submitted. Stage 2: the proposed plan plus the original request context. */
   public Mono<GovernanceDecision> evaluate(GovernanceStage stage, ManifestRequest request, Set<String> principalRoles, ProposedPlan plan) {
-    String digest = stage == GovernanceStage.REQUEST ? request.manifestDigest() : plan.planDigest();
-    String planId = plan == null ? null : plan.planId();
-    record Prepared(PolicySnapshot snapshot, List<PolicyException> exceptions, TeamConfiguration team, UsageSnapshot usage, Instant now) {}
-    Instant started = clock.instant();
+    Trace trace = new Trace(clock.instant());
+    trace.stage = stage;
+    trace.request = request;
+    trace.planId = plan == null ? null : plan.planId();
+    trace.digest = stage == GovernanceStage.REQUEST ? request.manifestDigest() : plan.planDigest();
 
     return blocking.call(() -> {
           Instant now = clock.instant();
           PolicySnapshot snapshot = configurations.activeSnapshot();
-          List<PolicyException> excs = exceptions.resolve(request.principalId(), request.teamId(), request.environment(), now);
           TeamConfiguration team = teams.effective(request.teamId(), snapshot.configuration(), request.environment());
+          String status = teamGovernance.statusOf(request.teamId()).map(Enum::name).orElse(TeamGovernance.Status.ACTIVE.name());
+          List<TeamGovernance.EffectiveLimit> limits = teamGovernance.effectiveLimits(request.teamId(), request.environment(), now);
           UsageSnapshot projected = usage.project(request, stage, plan, now);
-          return new Prepared(snapshot, excs, team, projected, now);
+          return new Prepared(snapshot, team, status, limits, projected, now);
         })
-        .flatMap(prepared -> {
-          PolicyRelease release = prepared.snapshot().release();
-          if (opaProperties.verifyRevision() && (release == null || !release.complete(opaProperties.bundles()))) {
-            Set<String> missing = release == null ? new java.util.TreeSet<>(opaProperties.bundles()) : release.missing(opaProperties.bundles());
-            return Mono.just(error(stage, request, planId, digest, prepared.snapshot(), started, "No complete ACTIVE policy release; missing bundles " + missing));
-          }
-          if (plan != null && usageProperties.requireFreshSnapshot() && prepared.usage().staleFor(plan.stateVersion())) {
-            metrics.recordUsageStale();
-            String have = prepared.usage().repositoryStateVersion().isPresent() ? String.valueOf(prepared.usage().repositoryStateVersion().getAsLong()) : "none";
-            return Mono.just(error(stage, request, planId, digest, prepared.snapshot(), started,
-                "Usage snapshot for repository " + request.repositoryId() + " is at state version " + have + " but the plan was computed against "
-                    + plan.stateVersion() + "; waiting for the confirmed state on the repository state topic"));
-          }
-          Map<String, Object> input = OpaInputAssembler.build(stage, request.principalId(), principalRoles, request.manifest(),
-              request.id(), request.manifestDigest(), plan, prepared.snapshot(), prepared.exceptions(), prepared.team(), prepared.usage(),
-              prepared.now(), opaProperties.contractVersion());
-          Set<String> known = prepared.exceptions().stream().map(PolicyException::id).collect(Collectors.toSet());
-          return opa.evaluate(input)
-              .map(evaluation -> toDecision(stage, request, planId, digest, prepared.snapshot(), evaluation, known, started))
-              .onErrorResume(OpaException.class, e -> {
-                log.warn("OPA evaluation failed for request {} stage {}: {}", request.id(), stage, e.getMessage());
-                return Mono.just(error(stage, request, planId, digest, prepared.snapshot(), started, e.getMessage()));
-              });
-        })
+        .flatMap(prepared -> run(trace, prepared, principalRoles, plan))
         .onErrorResume(e -> {
           log.error("Policy evaluation failed for request {} stage {}", request.id(), stage, e);
-          return Mono.just(error(stage, request, planId, digest, null, started, "Evaluation failed: " + e.getMessage()));
+          return Mono.just(error(trace, "EVALUATION_FAILED", "Evaluation failed: " + e.getMessage()));
         })
         .doOnNext(d -> {
-          metrics.recordOpaEvaluation(stage.name(), d.type().name(), Duration.between(started, clock.instant()));
+          metrics.recordOpaEvaluation(stage.name(), d.type().name(), Duration.between(trace.started, clock.instant()));
           metrics.recordDecision(stage.name(), d.type().name());
           d.shadowViolations().forEach(v -> metrics.recordShadowFinding(v.policyId(), "VIOLATION"));
           d.shadowApprovals().forEach(a -> metrics.recordShadowFinding(a.policyId(), "APPROVAL"));
         });
   }
 
-  private GovernanceDecision toDecision(GovernanceStage stage, ManifestRequest request, String planId, String digest, PolicySnapshot snapshot,
-                                        OpaEvaluation evaluation, Set<String> knownExceptions, Instant started) {
-    long latency = Duration.between(started, clock.instant()).toMillis();
-    PolicyRelease release = snapshot.release();
-    if (!Boolean.TRUE.equals(evaluation.result().ready())) {
-      return error(stage, request, planId, digest, snapshot, started,
-          "Policy set not ready: OPA composition reports bundles " + evaluation.result().bundles());
+  private Mono<GovernanceDecision> run(Trace trace, Prepared prepared, Set<String> principalRoles, ProposedPlan plan) {
+    ManifestRequest request = trace.request;
+    trace.snapshot = prepared.snapshot();
+    trace.evaluationTime = prepared.now();
+    PolicyRelease release = prepared.snapshot().release();
+    if (opaProperties.verifyRevision() && (release == null || !release.complete(opaProperties.bundles()))) {
+      Set<String> missing = release == null ? new TreeSet<>(opaProperties.bundles()) : release.missing(opaProperties.bundles());
+      return Mono.just(error(trace, "NO_ACTIVE_RELEASE", "No complete ACTIVE policy release; missing bundles " + missing));
     }
-    String major = evaluation.result().contractMajor();
-    if (!opaProperties.supportedContractMajors().contains(major)) {
-      return error(stage, request, planId, digest, snapshot, started,
-          "Policy contract major " + major + " is not supported by this Governance build (accepts " + opaProperties.supportedContractMajors() + ")");
+    if (plan != null && usageProperties.requireFreshSnapshot() && prepared.usage().staleFor(plan.stateVersion())) {
+      metrics.recordUsageStale();
+      String have = prepared.usage().repositoryStateVersion().isPresent() ? String.valueOf(prepared.usage().repositoryStateVersion().getAsLong()) : "none";
+      return Mono.just(error(trace, "USAGE_SNAPSHOT_STALE", "Usage snapshot for repository " + request.repositoryId() + " is at state version " + have
+          + " but the plan was computed against " + plan.stateVersion() + "; waiting for the confirmed state on the repository state topic"));
+    }
+    Map<String, Object> base = OpaInputAssembler.base(new OpaInputAssembler.Context(trace.decisionId, trace.stage, prepared.now(),
+        release == null ? "unverified" : release.id(), request, issuer, principalRoles, prepared.team(), prepared.teamStatus(), prepared.limits(),
+        prepared.snapshot().configuration(), prepared.usage(), plan));
+    trace.baseContextJson = json.write(base);
+    trace.baseContextDigest = Digests.sha256(json.write(OpaInputAssembler.comparable(base)));
+    trace.configurationRevisions = configurationRevisions(prepared);
+
+    return opa.detect(base)
+        .flatMap(detection -> {
+          trace.detection = detection;
+          String refusal = refuse("detection", detection.result().contractVersion(), detection.result().evaluationComplete(),
+              detection.result().missingContext(), detection, release);
+          if (refusal != null) return Mono.just(error(trace, code(detection.result().evaluationComplete()), refusal));
+
+          // Only the grants a detected finding could accept go into the final input: one lookup, outside any transaction.
+          return blocking.call(() -> grants.select(request, detection.result().findings(), prepared.now())).flatMap(selection -> {
+            trace.grantVersions = selection.versions();
+            Map<String, Object> finalInput = OpaInputAssembler.finalInput(base, selection.exceptions(), selection.resourceExemptions(), List.of());
+            trace.finalInputJson = json.write(finalInput);
+            if (!trace.baseContextDigest.equals(Digests.sha256(json.write(OpaInputAssembler.comparable(finalInput))))) {
+              return Mono.just(error(trace, "CONTEXT_CHANGED", "The final input does not carry the base context of the detection pass"));
+            }
+            return opa.decide(finalInput).map(result -> {
+              trace.result = result;
+              return conclude(trace, release, selection.supplied());
+            });
+          });
+        })
+        .onErrorResume(OpaException.class, e -> {
+          log.warn("OPA evaluation failed for request {} stage {}: {}", request.id(), trace.stage, e.getMessage());
+          return Mono.just(error(trace, "OPA_UNAVAILABLE", e.getMessage()));
+        });
+  }
+
+  private static String code(Boolean evaluationComplete) {
+    return Boolean.TRUE.equals(evaluationComplete) ? "POLICY_RELEASE_MISMATCH" : "EVALUATION_INCOMPLETE";
+  }
+
+  /** Why one pass cannot be used, or null: unsupported contract, a bundle revision other than the active release, missing context. */
+  private String refuse(String pass, Integer contractVersion, Boolean evaluationComplete, List<String> missingContext,
+                        OpaDocuments.Answer<?> answer, PolicyRelease release) {
+    String major = String.valueOf(contractVersion);
+    if (contractVersion == null || !opaProperties.supportedContractMajors().contains(major)) {
+      return "Policy contract " + major + " of the " + pass + " result is not supported by this Governance build (accepts "
+          + opaProperties.supportedContractMajors() + ")";
     }
     if (opaProperties.verifyRevision()) {
       for (String name : opaProperties.bundles()) {
         String expected = release.revisions().get(name);
-        String opaRevision = evaluation.bundleRevision(name);
-        if (!expected.equals(opaRevision)) {
-          return error(stage, request, planId, digest, snapshot, started,
-              "Policy revision mismatch for bundle " + name + ": active=" + expected + " opa=" + opaRevision);
-        }
+        String loaded = answer.bundleRevision(name);
+        if (!expected.equals(loaded)) return "Policy revision mismatch for bundle " + name + " in the " + pass + " pass: active=" + expected + " opa=" + loaded;
       }
     }
-    DecisionAggregator.Aggregate agg = DecisionAggregator.aggregate(evaluation.result(), knownExceptions);
-    if (!agg.consistentWithOpa()) {
-      return error(stage, request, planId, digest, snapshot, started,
-          "OPA decision '" + evaluation.result().decision() + "' is inconsistent with aggregated violations (" + agg.type() + ")");
+    if (!Boolean.TRUE.equals(evaluationComplete)) {
+      return "Policy evaluation incomplete (" + pass + " pass): missing " + missingContext;
     }
-    return new GovernanceDecision("dec-" + UUID.randomUUID(), request.id(), planId, stage, agg.type(),
-        release == null ? "" : release.id(), release == null ? Map.of() : release.revisions(), snapshot.configurationVersion(), digest,
-        agg.matchedPolicies(), agg.violations(), agg.approvals(), agg.appliedExceptions(), null, latency, clock.instant());
+    return null;
   }
 
-  private GovernanceDecision error(GovernanceStage stage, ManifestRequest request, String planId, String digest, PolicySnapshot snapshot,
-                                   Instant started, String message) {
-    PolicyRelease release = snapshot == null ? null : snapshot.release();
-    return new GovernanceDecision("dec-" + UUID.randomUUID(), request.id(), planId, stage, DecisionType.ERROR,
+  private GovernanceDecision conclude(Trace trace, PolicyRelease release, List<DecisionAggregator.SuppliedGrant> supplied) {
+    OpaDocuments.Detection detection = trace.detection.result();
+    OpaDocuments.Final result = trace.result.result();
+    String refusal = refuse("final", result.contractVersion(), result.evaluationComplete(), result.missingContext(), trace.result, release);
+    if (refusal != null) return error(trace, code(result.evaluationComplete()), refusal);
+    if (!trace.detection.bundleRevisions().equals(trace.result.bundleRevisions())) {
+      return error(trace, "POLICY_RELEASE_CHANGED", "Bundle revisions changed between the two passes: detection " + trace.detection.bundleRevisions()
+          + ", final " + trace.result.bundleRevisions());
+    }
+    List<EvaluationEvidence.Finding> findings;
+    try {
+      findings = DecisionAggregator.validate(OpaInputAssembler.stageName(trace.stage), detection, result, supplied);
+    } catch (DecisionAggregator.ContractViolation e) {
+      return error(trace, "RESULT_CONTRACT_VIOLATION", "OPA result is not coherent: " + e.getMessage());
+    }
+    DecisionType type = DecisionType.valueOf(result.outcome());
+
+    Map<String, OpaDocuments.Finding> byKey = new LinkedHashMap<>();
+    detection.findings().forEach(f -> byKey.put(f.findingKey(), f));
+    List<PolicyViolation> violations = new ArrayList<>();
+    List<ApprovalRequirement> approvals = new ArrayList<>();
+    Set<String> matched = new TreeSet<>();
+    Set<String> applied = new TreeSet<>();
+    for (EvaluationEvidence.Finding f : findings) {
+      OpaDocuments.Finding raw = byKey.get(f.findingKey());
+      matched.add(f.policyId());
+      String resourceType = f.resourceType() == null ? "" : f.resourceType();
+      String resourceName = resourceName(raw);
+      if ("REQUIRE_APPROVAL".equals(f.effect())) {
+        if (!EvaluationEvidence.APPROVAL_SATISFIED.equals(f.disposition())) {
+          approvals.add(new ApprovalRequirement(f.policyId(), f.message(), resourceType, resourceName, raw.enforcement()));
+        }
+        continue;
+      }
+      boolean exemptable = !raw.grantKindsAccepted().isEmpty();
+      boolean exempted = EvaluationEvidence.EXEMPTED.equals(f.disposition());
+      if (exempted) applied.add(f.grantId());
+      violations.add(new PolicyViolation(f.policyId(), exemptable ? PolicyViolation.DENY : PolicyViolation.HARD_DENY, f.message(), resourceType,
+          resourceName, exemptable, exempted, exempted ? f.grantId() : null, raw.enforcement(), f.disposition(), f.findingKey()));
+    }
+    violations.sort(Comparator.comparing(PolicyViolation::policyId).thenComparing(PolicyViolation::resourceName));
+    approvals.sort(Comparator.comparing(ApprovalRequirement::policyId).thenComparing(ApprovalRequirement::resourceName));
+
+    String requirements = json.write(result.approvalRequirements());
+    EvaluationEvidence evidence = new EvaluationEvidence(trace.evaluationTime, EvaluationEvidence.COMPLETED, null, trace.baseContextJson,
+        trace.baseContextDigest, trace.finalInputJson, trace.detection.rawResult(), trace.result.rawResult(), trace.detection.bundleRevisions(),
+        trace.result.bundleRevisions(), trace.detection.opaDecisionId(), trace.result.opaDecisionId(), trace.configurationRevisions,
+        trace.grantVersions, findings, requirements, result.approvalRequirements().isEmpty() ? null : Digests.sha256(requirements));
+    return new GovernanceDecision(trace.decisionId, trace.request.id(), trace.planId, trace.stage, type,
+        release == null ? "" : release.id(), release == null ? Map.of() : release.revisions(), trace.snapshot.configurationVersion(), trace.digest,
+        List.copyOf(matched), violations, approvals, List.copyOf(applied), null,
+        Duration.between(trace.started, clock.instant()).toMillis(), clock.instant(), evidence);
+  }
+
+  /** Subject name as the API and the exception selectors show it; quota metrics keep the key the API has always used. */
+  private static String resourceName(OpaDocuments.Finding f) {
+    String name = f.resourceName();
+    if ("QUOTA".equals(f.resourceType())) return TeamGovernance.METRIC_KEYS.getOrDefault(name, name);
+    return name == null ? "" : name;
+  }
+
+  private Map<String, Object> configurationRevisions(Prepared prepared) {
+    Map<String, Object> out = new LinkedHashMap<>();
+    out.put("policyConfiguration", prepared.snapshot().configurationVersion());
+    out.put("team", prepared.team().version());
+    out.put("teamSource", prepared.team().source());
+    Map<String, Object> quotas = new TreeMap<>();
+    for (TeamGovernance.EffectiveLimit limit : prepared.limits()) {
+      Map<String, Object> q = new LinkedHashMap<>();
+      q.put("source", limit.source());
+      q.put("id", limit.sourceId());
+      q.put("revision", limit.sourceRevision());
+      quotas.put(limit.metric(), q);
+    }
+    out.put("quotas", quotas);
+    return out;
+  }
+
+  private GovernanceDecision error(Trace trace, String code, String message) {
+    PolicyRelease release = trace.snapshot == null ? null : trace.snapshot.release();
+    EvaluationEvidence evidence = new EvaluationEvidence(trace.evaluationTime == null ? trace.started : trace.evaluationTime, EvaluationEvidence.FAILED, code,
+        trace.baseContextJson, trace.baseContextDigest, trace.finalInputJson, trace.detection == null ? null : trace.detection.rawResult(),
+        trace.result == null ? null : trace.result.rawResult(), trace.detection == null ? Map.of() : trace.detection.bundleRevisions(),
+        trace.result == null ? Map.of() : trace.result.bundleRevisions(), trace.detection == null ? null : trace.detection.opaDecisionId(),
+        trace.result == null ? null : trace.result.opaDecisionId(), trace.configurationRevisions, trace.grantVersions, List.of(), null, null);
+    return new GovernanceDecision(trace.decisionId, trace.request.id(), trace.planId, trace.stage, DecisionType.ERROR,
         release == null ? "" : release.id(), release == null ? Map.of() : release.revisions(),
-        snapshot == null ? 0 : snapshot.configurationVersion(), digest, List.of(), List.of(), List.of(), List.of(), message,
-        Duration.between(started, clock.instant()).toMillis(), clock.instant());
+        trace.snapshot == null ? 0 : trace.snapshot.configurationVersion(), trace.digest, List.of(), List.of(), List.of(), List.of(), message,
+        Duration.between(trace.started, clock.instant()).toMillis(), clock.instant(), evidence);
   }
 }

@@ -5,9 +5,10 @@ import com.itland.governance.infrastructure.persistence.PolicyExceptionRepositor
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 
-/** Resolves the exceptions Governance (never the client) hands to OPA for one evaluation. */
+/** Selects the ordinary exceptions Governance (never the client) hands to OPA for one evaluation. */
 @Component
 public class ExceptionResolver {
 
@@ -17,9 +18,8 @@ public class ExceptionResolver {
     this.repository = repository;
   }
 
-  public List<PolicyException> resolve(String principalId, String teamId, String environment, Instant now) {
-    return repository.findActive(teamId, environment, principalId, now).stream()
-        .filter(e -> e.activeAt(now) && e.appliesTo(principalId, teamId, environment))
-        .toList();
+  /** Active exceptions of the team, for the caller or the whole team, for the policies detection reported. */
+  public List<PolicyException> candidates(String principalId, String teamId, Collection<String> policyIds, Instant now) {
+    return repository.findCandidates(teamId, principalId, policyIds, now).stream().filter(e -> e.activeAt(now)).toList();
   }
 }

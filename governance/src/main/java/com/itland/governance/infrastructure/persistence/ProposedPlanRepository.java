@@ -26,16 +26,18 @@ public class ProposedPlanRepository {
 
   private final RowMapper<ProposedPlan> mapper = (rs, i) -> new ProposedPlan(
       rs.getString("plan_id"), rs.getString("request_id"), rs.getString("plan_digest"), rs.getString("manifest_digest"),
-      rs.getLong("state_version"), json.read(rs.getString("actions"), ACTIONS), rs.getString("event_id"), Jdbc.instant(rs, "received_at"));
+      rs.getLong("state_version"), json.read(rs.getString("actions"), ACTIONS), rs.getString("event_id"), Jdbc.instant(rs, "received_at"),
+      rs.getString("facts") == null ? null : json.readMap(rs.getString("facts")), rs.getString("state_token"));
 
   public void upsert(ProposedPlan p) {
     jdbc.sql("""
-        INSERT INTO proposed_plan (plan_id, request_id, plan_digest, manifest_digest, state_version, actions, event_id, received_at)
-        VALUES (:plan, :request, :digest, :mdigest, :sv, cast(:actions as jsonb), :event, :at)
+        INSERT INTO proposed_plan (plan_id, request_id, plan_digest, manifest_digest, state_version, actions, event_id, received_at, facts, state_token)
+        VALUES (:plan, :request, :digest, :mdigest, :sv, cast(:actions as jsonb), :event, :at, cast(:facts as jsonb), :token)
         ON CONFLICT (plan_id) DO NOTHING
         """)
         .param("plan", p.planId()).param("request", p.requestId()).param("digest", p.planDigest()).param("mdigest", p.manifestDigest())
         .param("sv", p.stateVersion()).param("actions", json.write(p.actions())).param("event", p.eventId()).param("at", Jdbc.ts(p.receivedAt()))
+        .param("facts", p.facts() == null ? null : json.write(p.facts())).param("token", p.stateToken())
         .update();
   }
 

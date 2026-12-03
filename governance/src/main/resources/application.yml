@@ -45,7 +45,8 @@ governance:
     usage-consumer-enabled: ${GOVERNANCE_USAGE_CONSUMER_ENABLED:true}
   opa:
     url: ${OPA_URL:http://localhost:8181}
-    decision-path: /v1/data/governance/core/decision
+    # Package of the evaluation documents: /violations (detection pass) and /decision (final pass) are appended.
+    evaluation-path: /v1/data/governance/core/evaluation
     catalog-path: /v1/data/governance/core/policy_catalog
     ready-path: /v1/data/governance/core/ready
     # One revision per bundle forms the policy release; every decision verifies all of them (fail closed).
@@ -58,8 +59,8 @@ governance:
     bundle-token: ${OPA_BUNDLE_TOKEN:}
     revision-check-interval: 15s
     # Input contract OpaInputAssembler produces, and the core contract majors this build accepts in decisions.
-    contract-version: "2.0"
-    supported-contract-majors: 1,2
+    contract-version: "3"
+    supported-contract-majors: 3
     # local: ACTIVE bundle versions in the database, served to OPA by Governance (developer stacks, e2e test).
     # release: the mounted release manifest pins the set; OPA pulls from Artifactory (the openshift profile forces it).
     mode: ${GOVERNANCE_POLICY_MODE:local}

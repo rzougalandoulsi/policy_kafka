@@ -1,0 +1,180 @@
+{
+  "contractVersion": 3,
+  "evaluation": {
+    "id": "eval-fixture",
+    "stage": "ACTION_PLAN",
+    "phase": "FINAL",
+    "time": "2026-11-26T15:00:00Z",
+    "expectedPolicyRelease": "rel-fixture"
+  },
+  "request": {
+    "id": "req-fixture",
+    "mode": "APPLY",
+    "kind": "MANIFEST_SUBMISSION",
+    "teamId": "team-a",
+    "repositoryId": "repo-orders",
+    "environmentId": "development",
+    "manifestDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "principal": {
+    "issuer": "enterprise-idp",
+    "subject": "workflow-team-a",
+    "authorizedTeamIds": [
+      "team-a"
+    ],
+    "roles": [
+      "governance-submitter"
+    ]
+  },
+  "configuration": {
+    "teamRevision": 7,
+    "teamStatus": "ACTIVE",
+    "authorizedPrefixes": [
+      {
+        "prefix": "team-a.",
+        "resourceType": "TOPIC",
+        "scopeKey": "GLOBAL"
+      }
+    ],
+    "quotas": {},
+    "parameters": {
+      "naming": {
+        "topicPattern": "^[a-z][a-z0-9]*([.-][a-z0-9]+)*$",
+        "requireTeamPrefix": true,
+        "teamPrefixSeparator": ".",
+        "environmentRestrictions": {
+          "production": {
+            "forbiddenPatterns": [
+              "^[a-z0-9-]+\\.(tmp|test|scratch)(\\.|$)"
+            ]
+          }
+        }
+      },
+      "rbac": {
+        "allowedRoles": [
+          "DeveloperRead",
+          "DeveloperWrite",
+          "DeveloperManage",
+          "ResourceOwner"
+        ],
+        "forbiddenRoles": [
+          "CloudClusterAdmin",
+          "EnvironmentAdmin",
+          "OrganizationAdmin"
+        ],
+        "environmentRoles": {
+          "production": [
+            "DeveloperRead",
+            "DeveloperWrite",
+            "DeveloperManage"
+          ]
+        },
+        "teamRoles": {},
+        "sensitiveRoles": [
+          "DeveloperManage",
+          "ResourceOwner"
+        ]
+      },
+      "limits": {
+        "maxTopicsPerManifest": 50,
+        "maxPartitionsPerTopic": 64,
+        "maxPartitionsPerPlan": 100,
+        "maxRetentionMs": 604800000,
+        "environmentOverrides": {
+          "development": {
+            "maxPartitionsPerTopic": 12
+          }
+        }
+      },
+      "destructive": {
+        "topicDeleteAllowedEnvironments": [
+          "development",
+          "staging",
+          "production"
+        ],
+        "rbacRevokeAllowedEnvironments": [
+          "development",
+          "staging"
+        ],
+        "identityPoolDeleteAllowedEnvironments": [
+          "development"
+        ]
+      },
+      "approvals": {
+        "productionTopicDeletion": true,
+        "highImpactPartitionThreshold": 500,
+        "sensitiveRoleAssignment": true,
+        "sensitiveEnvironments": [
+          "production"
+        ]
+      },
+      "team": {
+        "allowedRoles": [],
+        "environments": {}
+      }
+    },
+    "enforcement": {}
+  },
+  "facts": {
+    "complete": false,
+    "stateToken": {
+      "opaque": "st-fixture"
+    },
+    "ownership": {
+      "teamId": "team-a",
+      "repositoryId": "repo-orders",
+      "ownerTeamId": "team-a"
+    },
+    "actionFacts": {
+      "create-team-a.events": {
+        "before": null,
+        "after": {
+          "name": "team-a.events",
+          "partitions": 12
+        }
+      }
+    },
+    "usage": {},
+    "missing": [
+      "partitions:development/team-a.seeded"
+    ]
+  },
+  "plan": {
+    "id": "plan-fixture",
+    "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "attempt": 1,
+    "actions": [
+      {
+        "actionId": "create-team-a.events",
+        "operation": "CREATE",
+        "actionType": "TOPIC_CREATE",
+        "resource": {
+          "type": "TOPIC",
+          "key": "development/team-a.events",
+          "name": "team-a.events",
+          "incarnationId": null
+        },
+        "payload": {
+          "name": "team-a.events",
+          "partitions": "12"
+        },
+        "dependsOn": []
+      }
+    ]
+  },
+  "manifest": {
+    "teamId": "team-a",
+    "repositoryId": "repo-orders",
+    "environment": "development",
+    "topics": [],
+    "rbac": [],
+    "identityPools": [],
+    "schemas": [],
+    "serviceAccounts": [],
+    "connectors": [],
+    "flinkStatements": []
+  },
+  "exceptions": [],
+  "resourceExemptions": [],
+  "approvalEvidence": []
+}

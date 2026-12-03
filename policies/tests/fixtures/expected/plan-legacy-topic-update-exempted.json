@@ -1,0 +1,29 @@
+{
+  "approvalRequirements": [],
+  "blockingFindings": [],
+  "contractVersion": 3,
+  "deferredChecks": [],
+  "evaluatedPolicyGroups": [
+    "core",
+    "manifests",
+    "naming",
+    "quotas",
+    "resources",
+    "changes"
+  ],
+  "evaluationComplete": true,
+  "exemptedFindings": [
+    {
+      "findingKey": "AUTHORIZED_PREFIX_REQUIRED:AUTHORIZED_PREFIX:ACTION_PLAN:TOPIC:development/legacy-orders:existing-incarnation:/name:UPDATE:action-001",
+      "grantId": "exemption-rule-fixture",
+      "grantKind": "RESOURCE_LEGACY",
+      "grantRevision": 4
+    }
+  ],
+  "missingContext": [],
+  "outcome": "ALLOW",
+  "proposedExemptionUpdates": [],
+  "satisfiedRequirements": [],
+  "shadowFindings": [],
+  "warnings": []
+}

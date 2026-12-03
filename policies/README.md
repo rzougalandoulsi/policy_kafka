@@ -1,7 +1,7 @@
 # governance-policies
 
 The Rego policies of the Kafka governance platform: six independently versioned OPA bundles composed by `core` into one
-decision (`data.governance.core.decision`), the JSON contract they share with the Governance service, the fixtures that
+evaluation documents (`data.governance.core.evaluation.violations` and `.decision`), the JSON contract they share with the Governance service, the fixtures that
 pin their behaviour, and the tooling that validates, builds, signs and publishes them.
 
 This directory is laid out as its own repository (`git subtree split --prefix=policies`) and is still built inside
@@ -11,9 +11,9 @@ This directory is laid out as its own repository (`git subtree split --prefix=po
 
 ```
 bundles/<name>/        .manifest (root governance/<name>), *.rego, identical lib.rego per bundle   (core manifests naming quotas resources changes)
-contracts/             input.schema.json  output.schema.json  catalog.schema.json  release-manifest.schema.json  CHANGELOG.md
+contracts/             v3/{input,detection,decision}.schema.json  catalog.schema.json  release-manifest.schema.json  CHANGELOG.md
 tests/*_test.rego      Rego unit tests over all six bundles (78)
-tests/fixtures/        inputs/*.json (contract 2.0, schema-validated)  expected/*.json (decision per input, minus revisions)
+tests/fixtures/        inputs/*.json (contract 3.0, schema-validated)  expected/*.json (final decision per input)
 tests/integration/     smoke.sh (opa run --server with signed artifacts), artifactory-standin/ (nginx), publish-local.sh, promote-local.sh, validate-negative.sh
 scripts/               opa.sh install-opa.sh build.sh validate.sh changed-bundles.sh check-*.sh eval-fixtures.sh lint.sh inventory.sh
                        build-release.sh release-manifest.sh assemble-release.sh publish.sh
@@ -43,7 +43,7 @@ the `openpolicyagent/opa:<OPA_VERSION>` image. No other OPA version is ever used
 Rules the checks enforce: exactly six bundles with roots `governance/<name>`, no root a prefix of another, every package
 under its bundle root, no cross-bundle `import` (functions do not resolve across bundles; `core` composes by dynamic
 reference), identical `lib.rego` copies, no `http.send` / `opa.runtime`, `opa fmt`, `opa check --strict`, 85 % test
-coverage, fixtures valid against the input schema, decisions valid against the output schema, the merged catalogue
+coverage, fixtures valid against the input schema, detection and decision documents valid against their schemas, the merged catalogue
 valid against `catalog.schema.json`, Regal clean, gitleaks clean, and `opa build` succeeding per bundle.
 
 ## Workflows
@@ -110,7 +110,7 @@ Governance's `PolicyRelease.of`, so a set of revisions has one id wherever it is
 
 | governance-policies | policy_kafka (Governance) |
 |---|---|
-| Rego, bundle roots, `contract_version`, tests, fixtures, catalogue schema, release manifests, Workflows A to E, Artifactory publishing and promotion | `OpaInputAssembler` for a contract major, decision parsing, `PolicyRelease` verification and readiness, team configuration, exceptions, usage, the OPA sidecar config template and the release ConfigMap (Helm chart), local-mode bundle serving |
+| Rego, bundle roots, `contract_version`, tests, fixtures, catalogue schema, release manifests, Workflows A to E, Artifactory publishing and promotion | `OpaInputAssembler` for a contract major, result parsing and validation (`OpaDocuments`, `DecisionAggregator`), grant selection, `PolicyRelease` verification and readiness, team configuration, exceptions, usage, the OPA sidecar config template and the release ConfigMap (Helm chart), local-mode bundle serving |
 | Shared: `contracts/*.schema.json`. Governance keeps a pinned copy under `contracts/opa/`; `scripts/check-contract-sync.sh` keeps both equal while they share one repository. After the extraction the schemas are published as a versioned artifact and Governance pins the version. A major bump ships Governance first (accepting both majors), then all six bundles in one release (core requires every bundle's major to equal its own), then Governance drops the old major. | |
 
 ## Documentation

@@ -51,14 +51,14 @@ PY
     for f in tests/fixtures/inputs/*.json; do
       name="$(basename "$f" .json)"
       actual="$(python3 -c 'import json,sys; print(json.dumps({"input": json.load(open(sys.argv[1]))}))' "$f" \
-        | oc -n "$ns" exec -i "$pod" -c governance -- curl -s -X POST -H 'Content-Type: application/json' --data-binary @- localhost:8181/v1/data/governance/core/decision || echo '{}')"
+        | oc -n "$ns" exec -i "$pod" -c governance -- curl -s -X POST -H 'Content-Type: application/json' --data-binary @- 'localhost:8181/v1/data/governance/core/evaluation/decision?strict-builtin-errors=true' || echo '{}')"
       python3 - "$actual" "tests/fixtures/expected/$name.json" "$name" <<'PY' || status=1
 import json, sys
 actual = json.loads(sys.argv[1]).get("result"); expected = json.load(open(sys.argv[2])); name = sys.argv[3]
 if actual is None: sys.exit("   FAIL %s: no decision" % name)
 actual.pop("revisions", None)
-if actual != expected: sys.exit("   FAIL %s: decision %s differs from expected" % (name, actual.get("decision")))
-print("   ok   fixture", name, "->", actual["decision"])
+if actual != expected: sys.exit("   FAIL %s: decision %s differs from expected" % (name, actual.get("outcome")))
+print("   ok   fixture", name, "->", actual["outcome"])
 PY
     done
   fi

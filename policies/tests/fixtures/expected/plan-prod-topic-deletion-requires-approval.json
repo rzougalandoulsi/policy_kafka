@@ -1,26 +1,42 @@
 {
-  "appliedExceptions": [],
-  "approvals": [
+  "approvalRequirements": [
     {
-      "enforcement": "enforce",
-      "message": "deleting topic 'team-a.legacy' in production requires approval",
-      "policyId": "PROD_TOPIC_DELETE_REQUIRES_APPROVAL",
-      "resourceName": "team-a.legacy",
-      "resourceType": "TOPIC"
+      "eligibleGroups": [
+        "governance-approver"
+      ],
+      "expiresAfterSeconds": 86400,
+      "findingKeys": [
+        "PROD_TOPIC_DELETE_REQUIRES_APPROVAL:SENSITIVE_ENVIRONMENT_DELETE:ACTION_PLAN:TOPIC:production/team-a.old:inc-old:-:DELETE:delete-team-a.old"
+      ],
+      "message": "deleting topic 'team-a.old' in production requires approval",
+      "quorum": 1,
+      "requesterMayApprove": false,
+      "requirementId": "PROD_TOPIC_DELETE_REQUIRES_APPROVAL",
+      "requirementVersion": 1,
+      "target": {
+        "kind": "PLAN",
+        "manifestDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "planDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
     }
   ],
-  "bundles": {
-    "changes": "2.0",
-    "manifests": "2.0",
-    "naming": "2.0",
-    "quotas": "2.0",
-    "resources": "2.0"
-  },
-  "contractVersion": "2.0",
-  "decision": "REQUIRE_APPROVAL",
-  "matchedPolicies": [
-    "PROD_TOPIC_DELETE_REQUIRES_APPROVAL"
+  "blockingFindings": [],
+  "contractVersion": 3,
+  "deferredChecks": [],
+  "evaluatedPolicyGroups": [
+    "core",
+    "manifests",
+    "naming",
+    "quotas",
+    "resources",
+    "changes"
   ],
-  "ready": true,
-  "violations": []
+  "evaluationComplete": true,
+  "exemptedFindings": [],
+  "missingContext": [],
+  "outcome": "REQUIRE_APPROVAL",
+  "proposedExemptionUpdates": [],
+  "satisfiedRequirements": [],
+  "shadowFindings": [],
+  "warnings": []
 }

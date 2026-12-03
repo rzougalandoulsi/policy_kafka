@@ -30,9 +30,19 @@ export interface PolicyException {
   revokedBy: string | null;
   revokedAt: string | null;
   revokeReason: string | null;
+  /** explicit grant model (migration V14); what the policies evaluate */
+  policySemanticsVersion?: string;
+  constraintKey?: string;
+  subjectType?: 'PRINCIPAL' | 'TEAM';
+  subject?: Record<string, string>;
+  scope?: Record<string, unknown>;
+  validFrom?: string;
+  status?: 'PENDING' | 'ACTIVE' | 'REVOKED';
+  revision?: number;
+  reviewNote?: string | null;
 }
 
-/** ExceptionAdminController.CreateBody */
+/** ExceptionAdminController.CreateBody. resourcePattern is *, a literal name or a prefix ending with *. */
 export interface CreateExceptionBody {
   policyId: string;
   principalId?: string | null;
@@ -42,6 +52,12 @@ export interface CreateExceptionBody {
   actionTypes?: string[];
   expiresAt: string;
   reason: string;
+  constraintKey?: string | null;
+  resourceType?: string | null;
+  repositories?: string[];
+  stages?: Array<'MANIFEST' | 'ACTION_PLAN'>;
+  operations?: Array<'CREATE' | 'UPDATE' | 'DELETE'>;
+  validFrom?: string | null;
 }
 
 /** domain/policy/PolicyConfiguration.java */
@@ -240,12 +256,20 @@ export interface CatalogPolicy {
   /** bundle that declares the policy (core, naming, ...) */
   bundle?: string;
   kind: 'VIOLATION' | 'APPROVAL';
-  section: 'naming' | 'rbac' | 'limits' | 'destructive' | 'approvals' | 'manifests';
+  section: 'naming' | 'rbac' | 'limits' | 'destructive' | 'approvals' | 'manifests' | 'teams';
   severity: 'HARD_DENY' | 'DENY' | 'REQUIRE_APPROVAL';
+  /** true when the policy accepts at least one grant kind */
   bypassable: boolean;
-  stages: Array<'REQUEST' | 'ACTION_PLAN'>;
+  /** MANIFEST since policy contract 3.0 (REQUEST before) */
+  stages: Array<'MANIFEST' | 'REQUEST' | 'ACTION_PLAN'>;
   resourceType: string;
   description: string;
+  /** policy contract 3.0 */
+  semanticsVersion?: string;
+  constraintKey?: string;
+  acceptedGrantKinds?: Array<'PRINCIPAL_EXCEPTION' | 'RESOURCE_LEGACY'>;
+  legacyComparisonStrategy?: 'PRESERVE_EXACT' | 'MAXIMUM_BOUND' | 'MINIMUM_BOUND' | 'PERMISSION_SUBSET' | 'NOT_EXEMPTABLE';
+  evaluationScope?: string;
 }
 
 /** Action types the Orchestrator emits (contracts + simulator); exceptions may be scoped to them. */

@@ -1,30 +1,77 @@
 {
-  "appliedExceptions": [],
-  "approvals": [],
-  "bundles": {
-    "changes": "2.0",
-    "manifests": "2.0",
-    "naming": "2.0",
-    "quotas": "2.0",
-    "resources": "2.0"
-  },
-  "contractVersion": "2.0",
-  "decision": "DENY",
-  "matchedPolicies": [
-    "TEAM_QUOTA_EXCEEDED"
-  ],
-  "ready": true,
-  "violations": [
+  "approvalRequirements": [],
+  "blockingFindings": [
     {
-      "bypassable": true,
+      "actionId": null,
+      "constraintKey": "TOPIC_PARTITIONS",
+      "details": {
+        "after": 108,
+        "before": 96,
+        "executionPeak": 108,
+        "limit": 100,
+        "resourceName": "TOPIC_PARTITIONS",
+        "scope": "ENV:development"
+      },
+      "effect": "DENY",
       "enforcement": "enforce",
-      "exceptionId": null,
-      "exempted": false,
-      "message": "team 'team-a' would use 3 topics but its quota is 2 (2 confirmed, 0 reserved by other plans, 1 from this change)",
+      "findingKey": "TEAM_QUOTA_EXCEEDED:TOPIC_PARTITIONS:MANIFEST:QUOTA:team-a:TOPIC_PARTITIONS:ENV:development:-:-:-:-",
+      "grantKindsAccepted": [
+        "PRINCIPAL_EXCEPTION"
+      ],
+      "incarnationId": null,
+      "message": "team 'team-a' would use 108 TOPIC_PARTITIONS but its quota is 100 (96 before this change, 108 after, 108 at the peak of its execution)",
+      "messageCode": "TEAM_QUOTA_EXCEEDED",
+      "operation": null,
       "policyId": "TEAM_QUOTA_EXCEEDED",
-      "resourceName": "topics",
+      "policySemanticsVersion": "1",
+      "propertyPath": null,
+      "resourceKey": null,
       "resourceType": "QUOTA",
-      "severity": "DENY"
+      "subjectKey": "team-a:TOPIC_PARTITIONS:ENV:development",
+      "subjectKind": "TEAM_QUOTA"
     }
-  ]
+  ],
+  "contractVersion": 3,
+  "deferredChecks": [
+    {
+      "policyId": "HIGH_IMPACT_CHANGE_REQUIRES_APPROVAL",
+      "reason": "needs the proposed plan; evaluated at ACTION_PLAN"
+    },
+    {
+      "policyId": "IDENTITY_POOL_DELETE_RESTRICTED",
+      "reason": "needs the proposed plan; evaluated at ACTION_PLAN"
+    },
+    {
+      "policyId": "MAX_PARTITIONS_PER_PLAN",
+      "reason": "needs the proposed plan; evaluated at ACTION_PLAN"
+    },
+    {
+      "policyId": "PROD_TOPIC_DELETE_REQUIRES_APPROVAL",
+      "reason": "needs the proposed plan; evaluated at ACTION_PLAN"
+    },
+    {
+      "policyId": "RBAC_REVOKE_RESTRICTED",
+      "reason": "needs the proposed plan; evaluated at ACTION_PLAN"
+    },
+    {
+      "policyId": "TOPIC_DELETE_RESTRICTED",
+      "reason": "needs the proposed plan; evaluated at ACTION_PLAN"
+    }
+  ],
+  "evaluatedPolicyGroups": [
+    "core",
+    "manifests",
+    "naming",
+    "quotas",
+    "resources",
+    "changes"
+  ],
+  "evaluationComplete": true,
+  "exemptedFindings": [],
+  "missingContext": [],
+  "outcome": "DENY",
+  "proposedExemptionUpdates": [],
+  "satisfiedRequirements": [],
+  "shadowFindings": [],
+  "warnings": []
 }

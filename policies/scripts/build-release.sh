@@ -67,7 +67,7 @@ PY
   printf '{"keyid":"%s","bundle":"%s","revision":"%s","git_sha":"%s","built_at":"%s"}\n' "$key_id" "$b" "$revision" "$git_sha" "$built_at" > "$claims"
   opt=()
   if [ $optimize -eq 1 ]; then
-    if [ "$b" = core ]; then opt=(-O1 -e governance/core/decision -e governance/core/ready -e governance/core/policy_catalog)
+    if [ "$b" = core ]; then opt=(-O1 -e governance/core/evaluation/violations -e governance/core/evaluation/decision -e governance/core/ready -e governance/core/policy_catalog)
     else opt=(-O1 -e "governance/$b/violations" -e "governance/$b/approvals" -e "governance/$b/catalog" -e "governance/$b/contract_version"); fi
     opt+=(--partial-namespace "governance/$b/partial")
   fi

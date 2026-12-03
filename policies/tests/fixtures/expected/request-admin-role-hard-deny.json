@@ -1,42 +1,71 @@
 {
-  "appliedExceptions": [],
-  "approvals": [],
-  "bundles": {
-    "changes": "2.0",
-    "manifests": "2.0",
-    "naming": "2.0",
-    "quotas": "2.0",
-    "resources": "2.0"
-  },
-  "contractVersion": "2.0",
-  "decision": "DENY",
-  "matchedPolicies": [
-    "RBAC_ADMIN_ROLE_FORBIDDEN",
-    "RBAC_ENV_RESTRICTED"
-  ],
-  "ready": true,
-  "violations": [
+  "approvalRequirements": [],
+  "blockingFindings": [
     {
-      "bypassable": false,
+      "actionId": null,
+      "constraintKey": "FORBIDDEN_ROLE",
+      "details": {
+        "resourceName": "User:sa-orders#Organization:acme#OrganizationAdmin",
+        "role": "OrganizationAdmin"
+      },
+      "effect": "DENY",
       "enforcement": "enforce",
-      "exceptionId": null,
-      "exempted": false,
-      "message": "role 'CloudClusterAdmin' is an administrative role and can never be granted through manifests",
+      "findingKey": "RBAC_ADMIN_ROLE_FORBIDDEN:FORBIDDEN_ROLE:MANIFEST:RBAC:development/User:sa-orders#Organization:acme#OrganizationAdmin:-:/role:-:-",
+      "grantKindsAccepted": [],
+      "incarnationId": null,
+      "message": "role 'OrganizationAdmin' is an administrative role and can never be granted through manifests",
+      "messageCode": "RBAC_ADMIN_ROLE_FORBIDDEN",
+      "operation": null,
       "policyId": "RBAC_ADMIN_ROLE_FORBIDDEN",
-      "resourceName": "User:svc-orders#Topic:team-a.orders#CloudClusterAdmin",
+      "policySemanticsVersion": "1",
+      "propertyPath": "/role",
+      "resourceKey": "development/User:sa-orders#Organization:acme#OrganizationAdmin",
       "resourceType": "RBAC",
-      "severity": "HARD_DENY"
+      "subjectKey": "RBAC:development/User:sa-orders#Organization:acme#OrganizationAdmin",
+      "subjectKind": "RESOURCE"
+    }
+  ],
+  "contractVersion": 3,
+  "deferredChecks": [
+    {
+      "policyId": "HIGH_IMPACT_CHANGE_REQUIRES_APPROVAL",
+      "reason": "needs the proposed plan; evaluated at ACTION_PLAN"
     },
     {
-      "bypassable": true,
-      "enforcement": "enforce",
-      "exceptionId": null,
-      "exempted": false,
-      "message": "role 'ResourceOwner' is not permitted in environment 'production'",
-      "policyId": "RBAC_ENV_RESTRICTED",
-      "resourceName": "User:svc-orders#Topic:team-a.orders#ResourceOwner",
-      "resourceType": "RBAC",
-      "severity": "DENY"
+      "policyId": "IDENTITY_POOL_DELETE_RESTRICTED",
+      "reason": "needs the proposed plan; evaluated at ACTION_PLAN"
+    },
+    {
+      "policyId": "MAX_PARTITIONS_PER_PLAN",
+      "reason": "needs the proposed plan; evaluated at ACTION_PLAN"
+    },
+    {
+      "policyId": "PROD_TOPIC_DELETE_REQUIRES_APPROVAL",
+      "reason": "needs the proposed plan; evaluated at ACTION_PLAN"
+    },
+    {
+      "policyId": "RBAC_REVOKE_RESTRICTED",
+      "reason": "needs the proposed plan; evaluated at ACTION_PLAN"
+    },
+    {
+      "policyId": "TOPIC_DELETE_RESTRICTED",
+      "reason": "needs the proposed plan; evaluated at ACTION_PLAN"
     }
-  ]
+  ],
+  "evaluatedPolicyGroups": [
+    "core",
+    "manifests",
+    "naming",
+    "quotas",
+    "resources",
+    "changes"
+  ],
+  "evaluationComplete": true,
+  "exemptedFindings": [],
+  "missingContext": [],
+  "outcome": "DENY",
+  "proposedExemptionUpdates": [],
+  "satisfiedRequirements": [],
+  "shadowFindings": [],
+  "warnings": []
 }

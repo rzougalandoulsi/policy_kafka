@@ -1,32 +1,54 @@
 {
-  "appliedExceptions": [
-    "exc-42"
-  ],
-  "approvals": [],
-  "bundles": {
-    "changes": "2.0",
-    "manifests": "2.0",
-    "naming": "2.0",
-    "quotas": "2.0",
-    "resources": "2.0"
-  },
-  "contractVersion": "2.0",
-  "decision": "ALLOW",
-  "matchedPolicies": [
-    "AUTHORIZED_PREFIX_REQUIRED"
-  ],
-  "ready": true,
-  "violations": [
+  "approvalRequirements": [],
+  "blockingFindings": [],
+  "contractVersion": 3,
+  "deferredChecks": [
     {
-      "bypassable": true,
-      "enforcement": "enforce",
-      "exceptionId": "exc-42",
-      "exempted": true,
-      "message": "topic 'other.events' must start with an authorised prefix of team 'team-a' (team-a.)",
-      "policyId": "AUTHORIZED_PREFIX_REQUIRED",
-      "resourceName": "other.events",
-      "resourceType": "TOPIC",
-      "severity": "DENY"
+      "policyId": "HIGH_IMPACT_CHANGE_REQUIRES_APPROVAL",
+      "reason": "needs the proposed plan; evaluated at ACTION_PLAN"
+    },
+    {
+      "policyId": "IDENTITY_POOL_DELETE_RESTRICTED",
+      "reason": "needs the proposed plan; evaluated at ACTION_PLAN"
+    },
+    {
+      "policyId": "MAX_PARTITIONS_PER_PLAN",
+      "reason": "needs the proposed plan; evaluated at ACTION_PLAN"
+    },
+    {
+      "policyId": "PROD_TOPIC_DELETE_REQUIRES_APPROVAL",
+      "reason": "needs the proposed plan; evaluated at ACTION_PLAN"
+    },
+    {
+      "policyId": "RBAC_REVOKE_RESTRICTED",
+      "reason": "needs the proposed plan; evaluated at ACTION_PLAN"
+    },
+    {
+      "policyId": "TOPIC_DELETE_RESTRICTED",
+      "reason": "needs the proposed plan; evaluated at ACTION_PLAN"
     }
-  ]
+  ],
+  "evaluatedPolicyGroups": [
+    "core",
+    "manifests",
+    "naming",
+    "quotas",
+    "resources",
+    "changes"
+  ],
+  "evaluationComplete": true,
+  "exemptedFindings": [
+    {
+      "findingKey": "AUTHORIZED_PREFIX_REQUIRED:AUTHORIZED_PREFIX:MANIFEST:TOPIC:development/payments.orders:-:/name:-:-",
+      "grantId": "exc-fixture",
+      "grantKind": "PRINCIPAL_EXCEPTION",
+      "grantRevision": 1
+    }
+  ],
+  "missingContext": [],
+  "outcome": "ALLOW",
+  "proposedExemptionUpdates": [],
+  "satisfiedRequirements": [],
+  "shadowFindings": [],
+  "warnings": []
 }

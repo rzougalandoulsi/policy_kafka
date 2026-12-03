@@ -131,6 +131,14 @@ public class ApiExceptionHandler {
     return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiError.of("STATE_CONFLICT", e.getMessage()));
   }
 
+  /** Framework refusals that carry their own status (method not allowed, unsupported media type, no such path) keep it. */
+  @ExceptionHandler(org.springframework.web.server.ResponseStatusException.class)
+  public ResponseEntity<ApiError> frameworkStatus(org.springframework.web.server.ResponseStatusException e) {
+    HttpStatus status = HttpStatus.resolve(e.getStatusCode().value());
+    String code = status == null ? "REQUEST_REFUSED" : status.name();
+    return ResponseEntity.status(e.getStatusCode()).headers(e.getHeaders()).body(ApiError.of(code, e.getReason() == null ? code : e.getReason()));
+  }
+
   @ExceptionHandler(Exception.class)
   public ResponseEntity<ApiError> unexpected(Exception e) {
     log.error("Unhandled API error", e);

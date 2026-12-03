@@ -3,7 +3,7 @@
 # opa run --server with the six tarballs of a release manifest and signature verification, then
 #   - /health?bundles is 200 and data.governance.core.ready is true,
 #   - the revisions OPA reports (data.system.bundles) are exactly the manifest's revisions,
-#   - every tests/fixtures/inputs/*.json posted to data.governance.core.decision equals tests/fixtures/expected/*.json.
+#   - every tests/fixtures/inputs/*.json posted to data.governance.core.evaluation.decision equals tests/fixtures/expected/*.json.
 #   smoke.sh --manifest FILE --artifacts DIR (--verification-key PUBLIC.pem | --verification-keys DIR) [--port 18181] [--keyid ID]
 # The key id defaults to the one the manifest's bundles declare (keyId, written from the signature claims by
 # scripts/release-manifest.sh), or governance-policies for manifests that predate key ids. `opa run` verifies every
@@ -90,14 +90,14 @@ for f in tests/fixtures/inputs/*.json; do
 import json, sys, urllib.request
 url, inp, exp = sys.argv[1:4]
 body = json.dumps({"input": json.load(open(inp))}).encode()
-req = urllib.request.Request(url + "/v1/data/governance/core/decision", data=body, headers={"Content-Type": "application/json"})
+req = urllib.request.Request(url + "/v1/data/governance/core/evaluation/decision?strict-builtin-errors=true", data=body, headers={"Content-Type": "application/json"})
 actual = json.load(urllib.request.urlopen(req, timeout=10))["result"]
 actual.pop("revisions", None)
 expected = json.load(open(exp))
 if actual != expected:
     print("FAIL", inp, json.dumps(actual, sort_keys=True)[:600])
     sys.exit(1)
-print("ok  ", inp.split("/")[-1], "->", actual["decision"])
+print("ok  ", inp.split("/")[-1], "->", actual["outcome"])
 PY
 done
 [ $status -eq 0 ] && echo "smoke OK"

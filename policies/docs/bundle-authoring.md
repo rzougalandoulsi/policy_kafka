@@ -30,8 +30,10 @@ flag stay the same (the catalogue test checks the whole set).
 - **`lib.rego` is copied.** Every bundle carries the same helpers under its own package
   (`governance.<name>.lib`). Edit `bundles/core/lib.rego`, then copy it to the other five and fix the first line
   (`package governance.<name>.lib`); `scripts/check-lib-sync.sh` compares everything after the package line.
-- `core` must not define rules named `violations`, `approvals` or `catalog`: `data.governance[ns].<name>` would then
-  refer back to core and OPA rejects the composition as recursive. Core exposes `decision`, `ready`, `policy_catalog`.
+- `core` must not define rules named `violations`, `approval_requirements`, `deferred_checks`, `missing_context` or
+  `catalog` in package `governance.core` itself: `data.governance[ns].<name>` would then refer back to core and OPA
+  rejects the composition as recursive. Package `governance.core` exposes `ready` and `policy_catalog`; the two documents
+  Governance queries live one level down, in `governance.core.evaluation` (`violations` and `decision`).
 
 ## 3. The bundle contract (what core reads)
 
@@ -39,16 +41,20 @@ Every domain bundle exposes, at `governance.<name>`:
 
 | Rule | Type | Meaning |
 |---|---|---|
-| `violations` | set of violation objects | built with `h.violation(policy_id, severity, msg, resource_type, resource_name, bypassable)` |
-| `approvals` | set of approval objects (`set()` when the bundle has none) | built with `h.approval(policy_id, msg, resource_type, resource_name)` |
+| `violations` | set of findings | every raw finding of the bundle, whatever its effect (`DENY`, `REQUIRE_APPROVAL`, `WARN`), built with `h.finding(spec)` |
+| `approval_requirements` | set of requirement objects (`set()` when the bundle has none) | one per approval policy, listing the keys of its enforced findings and bound to the manifest or plan digest |
+| `deferred_checks` | set of `{policyId, reason}` | policies that cannot run yet at this stage; `h.deferred(catalog)` derives the plan-only ones |
+| `missing_context` | set of strings | what the bundle needs and did not get; `h.missing_parameters([...])` for policy parameters |
 | `catalog` | array of catalogue entries | one per policy id the bundle can emit |
 | `contract_version` | string `"MAJOR.MINOR"` | the input/output contract the bundle is written against (`docs/contract.md`) |
 
-Core computes `ready` (every required bundle loaded and its major equal to core's), merges the violations with the
-exceptions Governance resolved, applies the precedence `HARD_DENY > DENY > REQUIRE_APPROVAL > ALLOW`, drops shadow
-findings from the outcome and returns `decision`. A rule that emits something outside this contract (a new top-level
-rule core should read) is a contract change and needs an entrypoint in `scripts/build-release.sh` (`-e`), because
-`opa build -O1` prunes rules unreachable from the entrypoints.
+`governance.core.evaluation` merges the findings of core and of the five bundles, collects everything that is missing
+(a bundle, a parameter, a fact of the plan) and returns two documents. `violations` is detection: findings, requirements,
+coverage. `decision` runs the same rules and then resolves grants (`core.exceptions`) and approval evidence
+(`core.approvals`): a denial no grant lifts blocks, otherwise an unsatisfied requirement asks for approval, otherwise
+the outcome is `ALLOW`. An incomplete evaluation is never `ALLOW`. A finding in shadow mode is reported and never
+counts. A new document core should read is a contract change and needs an entrypoint in `scripts/build-release.sh`
+(`-e`), because `opa build -O1` prunes rules unreachable from the entrypoints.
 
 ## 4. Writing a rule
 
@@ -57,29 +63,48 @@ package governance.naming
 
 import data.governance.naming.lib as h
 
-# POLICY_ID: one line that says what is checked (bypassable or not).
-violations contains h.violation("POLICY_ID", "DENY", msg, "TOPIC", t.name, true) if {
-	h.stage_request                       # or h.stage_plan; rules that apply to both omit the guard
-	some t in input.manifest.topics
-	not regex.match(h.config.naming.topicPattern, t.name)
-	msg := sprintf("topic '%s' does not match pattern %s", [t.name, h.config.naming.topicPattern])
+# POLICY_ID: one line that says what is checked.
+violations contains h.finding(object.union(h.acted(a), {
+	"policyId": "POLICY_ID",
+	"constraintKey": "WHAT_IS_CONSTRAINED",
+	"propertyPath": "/name",
+	"grantKinds": h.grant_kinds(a.operation),
+	"message": sprintf("topic '%s' ...", [name]),
+	"details": {"resourceName": name, "proposed": name, "confirmed": h.fact(a, "before", "name"), "legacyStrategy": "PRESERVE_EXACT"},
+})) if {
+	some a in h.actions
+	a.resource.type == "TOPIC"
+	a.operation in {"CREATE", "UPDATE"}
+	name := h.fact(a, "after", "name")
+	name != null
+	not allowed(name)
 }
 ```
 
-Conventions the checks and the reviewers expect:
-
-- **Helpers only through `h`**: stage guards (`h.stage_request`, `h.stage_plan`), configuration (`h.config.<section>`),
-  team data (`h.team_prefixes`, `h.has_authorized_prefix`, `input.team.quotas`, `input.team.allowedRoles`), usage
-  (`h.projected(key)`, `h.usage_value(section, key)`), limits with environment overrides (`h.limit(name)`), bindings
-  (`h.bindings`). `h.violation` and `h.approval` add `enforcement` (`enforce` or `shadow`) from
-  `input.configuration.enforcement[policyId]`; never build these objects by hand.
-- **Severity**: `DENY` for bypassable rules, `HARD_DENY` only for global prohibitions in `core.authz` (never
-  exemptable, never approvable), approvals are `REQUIRE_APPROVAL` by construction.
-- **Deterministic input only**: no `http.send`, no `opa.runtime`, no `time.now_ns` (`scripts/check-builtins.sh`;
-  use `input.now`). Everything a rule needs is in `input` (Governance supplies it) or in the bundle's `data.json`
-  (static reference data only, never team data).
-- **Missing fields fail closed where it matters**: read optional input with `object.get(...)` and a safe default;
-  a missing `enforcement` field is treated as `enforce` by core on purpose.
+- **Subject**: `h.acted(a)` for an executable action (type, key, incarnation, operation, action id), `h.declared(type,
+  name)` for a resource the manifest declares, or `subjectKind` and `subjectKey` written out for a quota, a manifest or
+  a repository. The finding key is derived from the policy, the constraint, the stage and the subject: two findings of
+  one rule on one subject must differ in `constraintKey` or `propertyPath`.
+- **Stage**: `h.actions` is empty outside `ACTION_PLAN`; guard manifest rules with `h.stage_manifest`. List the stages
+  in the catalogue entry; a plan-only policy is then declared deferred at admission automatically.
+- **Facts, not payloads**: read `h.fact(a, "after", ...)` and `h.fact(a, "before", ...)`. An update may carry only a
+  patch; the Orchestrator supplies the effective state. A missing fact yields `null`, and core reports it as missing
+  context, so the rule must not turn `null` into "compliant" (compare only after `!= null`).
+- **Grants**: `grantKinds` lists what may lift the finding. Omit it for a prohibition nothing can lift;
+  `h.ordinary_grant_kind` when only an explicit exception may; `h.grant_kinds(a.operation)` when an existing resource
+  may also keep an exempted condition (a `CREATE` never gets the legacy kind). For a legacy-capable rule put the
+  normalised `confirmed` and `proposed` values and the `legacyStrategy` in `details`: core compares them with the
+  exemption's tolerated bound and owns no policy-specific logic. Normalise sentinels first (retention `-1` is
+  unlimited, not a small number).
+- **Parameters**: read them through `h.config` (global policy parameters, with the team's own under `team`) and list
+  the ones the bundle cannot work without in `missing_context := h.missing_parameters([...])`. An absent optional
+  parameter is read with `object.get` and a default.
+- **Built-ins fail the query**: Governance queries with `strict-builtin-errors`, so a failing built-in (`to_number` on
+  text, `object.get` on `null`, an invalid regular expression) is a technical error, not an undefined rule. Guard
+  values that can be `null` (`h.fact` and `h.number` do).
+- **Approvals**: a finding with `"effect": "REQUIRE_APPROVAL"` in `changes/approval.rego`; `changes.rego` turns the
+  enforced ones into one requirement per policy. Quorum, eligible groups and validity come from
+  `approvals.requirements[policyId]` with conservative defaults.
 - **Order of expressions** does not change semantics in Rego, but Regal asks for expressions that do not depend on the
   loop variable to come before the `some ... in` that iterates (performance). Keep incremental rules of one name
   together (no other rule between two `violations contains` blocks).
@@ -93,35 +118,41 @@ Every policy id a bundle can emit has exactly one entry in its `catalog`:
 
 ```rego
 {"policyId": "POLICY_ID", "bundle": "naming", "kind": "VIOLATION", "section": "naming", "severity": "DENY",
- "bypassable": true, "stages": ["REQUEST"], "resourceType": "TOPIC", "description": "What the rule checks and which configuration key drives it."}
+ "bypassable": true, "stages": ["MANIFEST", "ACTION_PLAN"], "resourceType": "TOPIC", "semanticsVersion": "1",
+ "constraintKey": "WHAT_IS_CONSTRAINED", "acceptedGrantKinds": ["PRINCIPAL_EXCEPTION", "RESOURCE_LEGACY"],
+ "legacyComparisonStrategy": "PRESERVE_EXACT", "evaluationScope": "RESOURCE",
+ "description": "What the rule checks and which parameter drives it."}
 ```
 
 - `kind` is `VIOLATION` or `APPROVAL`; `section` is one of `naming`, `rbac`, `limits`, `destructive`, `approvals`,
-  `manifests` (the configuration sections the admin console knows); `bypassable` is `false` for every `HARD_DENY` and
-  every `APPROVAL`; `stages` lists `REQUEST` and/or `ACTION_PLAN`.
-- `tests/catalog_test.rego` checks uniqueness, bundle names, the `bypassable` rules, that everything a worst-case input
-  emits is catalogued with the same severity and flag, and **the catalogue size**
-  (`test_catalogue_has_the_expected_size`: 20 policies, 16 bypassable today). Bump those two numbers in the same pull
-  request as the new policy.
+  `manifests`, `teams`; `stages` lists `MANIFEST` and/or `ACTION_PLAN`.
+- `acceptedGrantKinds` is the superset the rule may put on a finding; `bypassable` equals "accepts at least one kind"
+  and is `false` for every `HARD_DENY` and every `APPROVAL`. `legacyComparisonStrategy` is `NOT_EXEMPTABLE` unless the
+  policy accepts `RESOURCE_LEGACY`. The schema (`contracts/catalog.schema.json`) enforces these relations.
+- `semanticsVersion` changes when the meaning of the policy changes incompatibly: grants are bound to it, so existing
+  exceptions and exemptions stop applying until they are reviewed. Never reuse a policy id for a different check.
+- `tests/core_test.rego` checks that everything a worst-case input emits is catalogued and that the entries are
+  consistent. The catalogue holds 21 policies today (16 accept a grant, 2 hard denials, 3 approvals).
 - The merged catalogue (`data.governance.core.policy_catalog`) is what `GET /api/v1/admin/policies` relays to the admin
   console: the exception form offers only bypassable ids from it. Nothing in Governance Java needs to change for a new
-  policy id; a new configuration key needs `PolicyConfigurationService.validate` (policy_kafka) and the console editor.
+  policy id; a new parameter needs `PolicyConfigurationService.validate` (policy_kafka) and the console editor.
 
 ## 6. Tests
 
 - Unit tests live in `tests/<bundle>_test.rego` (package `governance.<bundle>_test` or `governance.core.<x>_test`)
-  and use the shared helpers of `tests/fixtures_test.rego` (`f.request(env, topics, rbac)`, `f.plan(env, actions)`,
-  `f.topic`, `f.action`, `f.with_team`, `f.with_config`, `f.with_enforcement`, `f.usage`). Test the rule through the
-  composed decision (`core.decision with input as ...`) at least once, and the negative case.
+  and use the shared helpers of `tests/fixtures_test.rego` (`f.request(env, topics, rbac)`, `f.plan(env, steps)` with
+  the step builders `f.create_topic`, `f.update_topic`, `f.delete_topic`, `f.grant_role`, `f.remove`, then
+  `f.with_parameters`, `f.with_configuration`, `f.exception`, `f.exemption`). Test the rule through the composed
+  decision (`f.decide(input)`, `f.blocked(input)`) at least once, and the negative case.
 - Coverage threshold 85 % over `bundles/` (`COVERAGE_THRESHOLD`, Workflow A); `opa test` runs with all six bundles
   loaded, so cross-bundle breakage (a bundle that is no longer `ready`) is caught before any build.
 - **Behaviour fixtures** (`tests/fixtures/inputs/<name>.json` + `tests/fixtures/expected/<name>.json`) are full
-  contract-2.0 inputs with the decision they must produce (minus the runtime `revisions` map). They are evaluated by
+  contract-3.0 inputs with the final decision they must produce. They are evaluated by
   Workflow A against the sources, by Workflow B against the signed artifacts, and by Workflow D against every live
   sidecar, so they are the executable definition of "the release behaves". Add one when a change alters a decision
-  outcome: write the input (it must validate against `contracts/input.schema.json`), run
+  outcome: write the input (it must validate against `contracts/v3/input.schema.json`), run
   `scripts/eval-fixtures.sh --update`, **review the diff of `expected/`** and commit both files. Keep fixtures few
-  and meaningful (eight today, one per outcome family). Never update expected files to make a failing check pass
+  and meaningful (ten today, one per outcome family). Never update expected files to make a failing check pass
   without understanding the change.
 
 ## 7. Rolling a new rule out

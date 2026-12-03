@@ -79,6 +79,11 @@ public class TeamGovernanceService {
     return view(profile);
   }
 
+  /** Status of the team's stored profile; empty for a team that has none. */
+  public java.util.Optional<TeamGovernance.Status> statusOf(String teamId) {
+    return repository.findProfile(teamId).map(Profile::status);
+  }
+
   private View view(Profile p) {
     Instant now = clock.instant();
     List<QuotaOverride> overrides = repository.activeOverrides(p.teamId());

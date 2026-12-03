@@ -25,12 +25,14 @@ public class DecisionRepository {
 
   private final JdbcClient jdbc;
   private final ShadowFindingRepository shadowFindings;
+  private final PolicyEvaluationRepository evaluations;
   private Json json; // not final: referenced from row-mapper field initializers
 
-  public DecisionRepository(JdbcClient jdbc, Json json, ShadowFindingRepository shadowFindings) {
+  public DecisionRepository(JdbcClient jdbc, Json json, ShadowFindingRepository shadowFindings, PolicyEvaluationRepository evaluations) {
     this.jdbc = jdbc;
     this.json = json;
     this.shadowFindings = shadowFindings;
+    this.evaluations = evaluations;
   }
 
   private final RowMapper<GovernanceDecision> mapper = (rs, i) -> new GovernanceDecision(
@@ -41,7 +43,10 @@ public class DecisionRepository {
       json.read(rs.getString("approval_requirements"), APPROVALS), json.readStrings(rs.getString("applied_exceptions")),
       rs.getString("error_message"), Jdbc.longOrNull(rs, "opa_latency_ms"), Jdbc.instant(rs, "evaluated_at"));
 
-  /** Persists the decision and, in the same transaction, one shadow finding per violation or approval in shadow mode. */
+  /**
+   * Persists the decision and, in the same transaction, one shadow finding per violation or approval in shadow mode and
+   * the evaluation attempt behind it (context, both OPA results, findings).
+   */
   public void insert(GovernanceDecision d) {
     jdbc.sql("""
         INSERT INTO governance_decision (id, request_id, plan_id, stage, decision_type, policy_revision, policy_revisions, configuration_version,
@@ -57,6 +62,7 @@ public class DecisionRepository {
         .param("error", d.errorMessage()).param("latency", d.opaLatencyMs()).param("at", Jdbc.ts(d.evaluatedAt()))
         .update();
     shadowFindings.insertFor(d);
+    evaluations.insertFor(d);
   }
 
   public Optional<GovernanceDecision> findById(String id) {

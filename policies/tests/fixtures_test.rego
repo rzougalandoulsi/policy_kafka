@@ -1,6 +1,6 @@
 package governance.fixtures
 
-# Shared fixtures for policy tests (file is excluded from the bundle by build.sh). Shapes follow contracts/opa/input.schema.json (2.0).
+# Shared builders for the policy tests (excluded from the bundles by build.sh). Shapes follow contracts/v3.
 
 config := {
 	"naming": {
@@ -20,7 +20,7 @@ config := {
 		"maxTopicsPerManifest": 3,
 		"maxPartitionsPerTopic": 64,
 		"maxPartitionsPerPlan": 100,
-		"maxRetentionMs": 2592000000,
+		"maxRetentionMs": 604800000,
 		"environmentOverrides": {"development": {"maxPartitionsPerTopic": 12}},
 	},
 	"destructive": {
@@ -34,32 +34,44 @@ config := {
 		"sensitiveRoleAssignment": true,
 		"sensitiveEnvironments": ["production"],
 	},
+	"team": {"allowedRoles": [], "environments": {}},
 }
 
-team := {
-	"id": "team-a",
-	"authorizedPrefixes": ["team-a."],
-	"quotas": {},
-	"allowedRoles": [],
-	"environments": {},
-	"configurationVersion": 0,
-	"source": "default",
-}
+time := "2026-06-01T00:00:00Z"
 
-zero := {"topics": 0, "topicPartitions": 0, "identityPools": 0, "rbacBindings": 0}
+manifest_digest := "1111111111111111111111111111111111111111111111111111111111111111"
 
-usage(current, reserved, delta) := {
-	"current": object.union(zero, current),
-	"reserved": object.union(zero, reserved),
-	"delta": object.union(zero, delta),
-	"byRepository": {},
-	"asOfStateVersions": {},
+plan_digest := "2222222222222222222222222222222222222222222222222222222222222222"
+
+day := 86400000
+
+base(stage, env) := {
+	"contractVersion": 3,
+	"evaluation": {"id": "eval-1", "stage": stage, "phase": "FINAL", "time": time, "expectedPolicyRelease": "test"},
+	"request": {
+		"id": "req-1", "mode": "APPLY", "kind": "MANIFEST_SUBMISSION", "teamId": "team-a", "repositoryId": "repo-a",
+		"environmentId": env, "manifestDigest": manifest_digest,
+	},
+	"principal": {"issuer": "idp", "subject": "alice", "authorizedTeamIds": ["team-a"], "roles": []},
+	"configuration": {
+		"teamRevision": 1,
+		"teamStatus": "ACTIVE",
+		"authorizedPrefixes": [{"prefix": "team-a.", "resourceType": "TOPIC", "scopeKey": "GLOBAL"}],
+		"quotas": {},
+		"parameters": config,
+		"enforcement": {},
+	},
+	"facts": {"complete": true},
+	"plan": null,
+	"manifest": manifest([], []),
+	"exceptions": [],
+	"resourceExemptions": [],
+	"approvalEvidence": [],
 }
 
 manifest(topics, rbac) := {
 	"teamId": "team-a",
-	"repositoryId": "repo-1",
-	"environment": "development",
+	"repositoryId": "repo-a",
 	"topics": topics,
 	"rbac": rbac,
 	"identityPools": [],
@@ -67,37 +79,89 @@ manifest(topics, rbac) := {
 
 topic(name, partitions) := {"name": name, "partitions": partitions, "retentionMs": null, "config": {}}
 
-request(env, topics, rbac) := {
-	"contractVersion": "2.0",
-	"stage": "REQUEST",
-	"now": "2026-11-01T10:00:00Z",
-	"principal": {"id": "user-1", "roles": []},
-	"team": team,
-	"repository": {"id": "repo-1", "ownedByTeam": true},
-	"environment": env,
-	"manifest": object.union(manifest(topics, rbac), {"environment": env}),
-	"actions": [],
-	"plan": {},
-	"usage": usage({}, {}, {}),
-	"ownership": {"resources": {}},
-	"request": {"requestId": "req-1", "manifestDigest": "m"},
-	"configuration": config,
-	"exceptions": [],
+binding(principal, resource, role) := {"principal": principal, "resource": resource, "role": role}
+
+# Admission of a manifest.
+request(env, topics, rbac) := object.union(base("MANIFEST", env), {"manifest": manifest(topics, rbac)})
+
+# One step of a plan: the executable action with the confirmed state before it and the effective state after it.
+create_topic(name, partitions) := {
+	"action": action(sprintf("create-%s", [name]), "CREATE", "TOPIC", name, null),
+	"before": null,
+	"after": {"name": name, "partitions": partitions},
 }
 
-plan(env, actions) := object.union(request(env, [], []), {
-	"stage": "ACTION_PLAN",
-	"actions": actions,
-	"plan": {"planId": "plan-1", "planDigest": "d", "stateVersion": 0},
+update_topic(name, incarnation, before, after) := {
+	"action": action(sprintf("update-%s", [name]), "UPDATE", "TOPIC", name, incarnation),
+	"before": object.union({"name": name}, before),
+	"after": object.union({"name": name}, after),
+}
+
+delete_topic(name) := {
+	"action": action(sprintf("delete-%s", [name]), "DELETE", "TOPIC", name, sprintf("inc-%s", [name])),
+	"before": {"name": name, "partitions": 6},
+	"after": null,
+}
+
+grant_role(principal, resource, role) := {
+	"action": action(sprintf("assign-%s", [role]), "CREATE", "RBAC", sprintf("%s#%s#%s", [principal, resource, role]), null),
+	"before": null,
+	"after": {"name": sprintf("%s#%s#%s", [principal, resource, role]), "principal": principal, "resource": resource, "role": role},
+}
+
+remove(rtype, name) := {
+	"action": action(sprintf("remove-%s", [name]), "DELETE", rtype, name, sprintf("inc-%s", [name])),
+	"before": {"name": name},
+	"after": null,
+}
+
+action(id, operation, rtype, name, incarnation) := {
+	"actionId": id,
+	"operation": operation,
+	"resource": {"type": rtype, "key": sprintf("development/%s", [name]), "name": name, "incarnationId": incarnation},
+	"payload": {},
+	"dependsOn": [],
+}
+
+# Evaluation of a proposed plan built from steps.
+plan(env, steps) := object.union(base("ACTION_PLAN", env), {
+	"plan": {"id": "plan-1", "digest": plan_digest, "attempt": 1, "actions": [s.action | some s in steps]},
+	"facts": {
+		"complete": true,
+		"stateToken": {"opaque": "st-1"},
+		"ownership": {"teamId": "team-a", "repositoryId": "repo-a", "ownerTeamId": "team-a"},
+		"actionFacts": {s.action.actionId: {"before": s.before, "after": s.after} | some s in steps},
+		"usage": {},
+	},
 })
 
-action(type, rtype, name, payload) := {"actionId": "a", "resourceType": rtype, "resourceName": name, "actionType": type, "payload": payload}
+with_parameters(inp, patch) := object.union(inp, {"configuration": object.union(inp.configuration, {"parameters": object.union(inp.configuration.parameters, patch)})})
 
-# Overrides one top-level section of an input (team, usage, ownership, configuration, ...).
-with_section(inp, name, value) := object.union(inp, {name: value})
+with_configuration(inp, patch) := object.union(inp, {"configuration": object.union(inp.configuration, patch)})
 
-with_team(inp, patch) := object.union(inp, {"team": object.union(inp.team, patch)})
+decide(inp) := d if {
+	d := data.governance.core.evaluation.decision with input as inp
+}
 
-with_config(inp, section, patch) := object.union(inp, {"configuration": object.union(inp.configuration, {section: object.union(inp.configuration[section], patch)})})
+detect(inp) := d if {
+	d := data.governance.core.evaluation.violations with input as inp
+}
 
-with_enforcement(inp, modes) := object.union(inp, {"configuration": object.union(inp.configuration, {"enforcement": modes})})
+blocked(inp) := {f.policyId | some f in decide(inp).blockingFindings}
+
+found(inp) := {f.policyId | some f in detect(inp).findings}
+
+# An ordinary exception of team-a for one policy, valid around the evaluation time.
+exception(id, policy_id, scope) := {
+	"id": id, "revision": 1, "type": "PRINCIPAL_EXCEPTION", "teamId": "team-a", "policyId": policy_id,
+	"policySemanticsVersion": "1", "constraintKey": "*", "subjectType": "TEAM", "subject": {"teamId": "team-a"},
+	"scope": object.union({"schemaVersion": 1}, scope), "validFrom": "2026-01-01T00:00:00Z", "expiresAt": "2026-12-31T00:00:00Z",
+}
+
+# A legacy exemption of one topic incarnation for one constraint.
+exemption(id, name, incarnation, policy_id, constraint, path, strategy, tolerated) := {
+	"id": id, "revision": 4, "type": "RESOURCE_LEGACY", "teamId": "team-a", "environmentId": "development",
+	"resourceType": "TOPIC", "resourceKey": sprintf("development/%s", [name]), "incarnationId": incarnation,
+	"policyId": policy_id, "policySemanticsVersion": "1", "constraintKey": constraint, "propertyPath": path,
+	"comparisonStrategy": strategy, "toleratedCondition": tolerated, "status": "ACTIVE",
+}

@@ -1,13 +1,21 @@
 # Contract guide: Governance and the policy bundles
 
-The contract is the JSON that crosses the OPA Data API: the input Governance assembles for
-`POST /v1/data/governance/core/decision?provenance=true` and the decision core returns. It is written down as JSON
-Schemas in `contracts/` and carried as a version string in every bundle.
+The contract is the JSON that crosses the OPA Data API. Since contract 3.0 Governance queries two documents of package
+`governance.core.evaluation` for every evaluation, both with `?provenance=true&strict-builtin-errors=true`:
+
+| Call | Document | Returns |
+|---|---|---|
+| `POST /v1/data/governance/core/evaluation/violations` | detection | the raw findings, the approval requirements and what the evaluation could not cover |
+| `POST /v1/data/governance/core/evaluation/decision` | final | the outcome, after the same rules ran again with the grants and approval evidence Governance added to the input |
+
+The second call does not trust a list of findings from the caller: it carries the same base context and re-evaluates
+every rule. The contract is written down as JSON Schemas in `contracts/` and carried as a version string in every bundle.
 
 | File | Validates | Who checks it |
 |---|---|---|
-| `contracts/input.schema.json` | every `tests/fixtures/inputs/*.json` | Workflow A (`scripts/check-schemas.sh`); Governance's `OpaInputContractTest` validates real `OpaInputAssembler` output against its pinned copy |
-| `contracts/output.schema.json` | every decision the fixtures produce and every `expected/*.json` | Workflow A |
+| `contracts/v3/input.schema.json` | every `tests/fixtures/inputs/*.json` | Workflow A (`scripts/check-schemas.sh`); Governance's `OpaInputContractTest` validates real `OpaInputAssembler` output against its pinned copy |
+| `contracts/v3/detection.schema.json` | the detection document of every fixture | Workflow A |
+| `contracts/v3/decision.schema.json` | the final document of every fixture and every `expected/*.json` | Workflow A |
 | `contracts/catalog.schema.json` | the merged catalogue `data.governance.core.policy_catalog` | Workflow A |
 | `contracts/release-manifest.schema.json` | candidate and promotion manifests, `dist/release.json`, the application release files | Workflows A and B, the local build |
 | `contracts/CHANGELOG.md` | the history of the contract | reviewers |
@@ -15,53 +23,95 @@ Schemas in `contracts/` and carried as a version string in every bundle.
 ## Versions
 
 - `contract_version := "MAJOR.MINOR"` is declared by `core` and by every domain bundle. Core is `ready` only when every
-  required bundle declares the same **major** as core (`tests/composition_test.rego`); minors may differ.
-- Governance declares the major it emits (`GovernanceProperties.Opa.contractVersion`, `input.contractVersion`) and the
-  majors it accepts from core (`governance.opa.supported-contract-majors`, 1 and 2 during the 1 to 2 transition).
-  A decision whose `contractVersion` major is not accepted is an `ERROR` (fail closed).
-- **Minor bump (additive)**: a new optional input field, a new quota key, a new optional output field. Governance may
-  start emitting the field before any bundle reads it; bundles read it with `object.get` and a default so they keep
-  working against older Governance builds. Update the schema, the fixtures that should exercise the field and the
-  changelog; bump the minor in every bundle in the same pull request (they share one `lib.rego`).
-- **Major bump (breaking)**: a renamed or removed field, a changed meaning. Order: Governance first (emits N+1, accepts
-  N and N+1), then one policy release that moves all six bundles to N+1 together, then Governance drops N
-  (`docs/runbook.md` in policy_kafka, "Contract major bump"). A release never mixes majors: core refuses the set.
+  required bundle declares the same **major** as core (`tests/core_test.rego`); minors may differ. The two result
+  documents carry the major as the integer `contractVersion`.
+- Governance emits `input.contractVersion` 3 and accepts the result majors listed in
+  `governance.opa.supported-contract-majors` (3). A result with another major is an `ERROR` (fail closed).
+- **Minor bump (additive)**: a new optional input field, a new quota metric, a new optional output field. Governance may
+  start emitting the field before any bundle reads it; bundles read it with `object.get` and a default. Update the
+  schema, the fixtures that should exercise the field and the changelog; bump the minor in every bundle in the same pull
+  request (they share one `lib.rego`).
+- **Major bump (breaking)**: a renamed or removed field, a changed meaning. All six bundles move in one release; a
+  release never mixes majors, core refuses the set. The 2.0 to 3.0 move changes the queried documents themselves, so
+  Governance and the bundles switch together (`docs/runbook.md` in policy_kafka, "Contract major bump").
 
-## Input (2.0) in one screen
+## Input (3.0) in one screen
 
 ```
-contractVersion, stage (REQUEST | ACTION_PLAN), now (RFC 3339, supplied by Governance)
-principal {id, roles[]}
-team {id, authorizedPrefixes[], quotas{key: n}, allowedRoles[], environments{}, configurationVersion, source}
-repository {id, ownedByTeam, stateVersion}
-environment
-manifest {teamId, repositoryId, environment, topics[], identityPools[], rbac[], schemas[], serviceAccounts[], connectors[], flinkStatements[]}
-actions[] {actionId, resourceType, resourceName, actionType, payload}          (stage ACTION_PLAN)
-plan {planId, planDigest, stateVersion}                                         (stage ACTION_PLAN)
-usage {current{}, reserved{}, delta{}, byRepository{}, asOfStateVersions{}, snapshotAge}
-ownership {resources: {"TYPE:name": repositoryId}}
-request {requestId, manifestDigest}
-configuration {naming, rbac, limits, destructive, approvals, enforcement{policyId: enforce|shadow}}
-exceptions[] {id, policyId, principalId, teamId, environment, resourcePattern, actionTypes[]}
+contractVersion: 3
+evaluation    {id, stage (MANIFEST | ACTION_PLAN), phase (DETECT | FINAL), time (RFC 3339, set by Governance), expectedPolicyRelease}
+request       {id, mode (APPLY | DRY_RUN), kind, teamId, repositoryId, environmentId, manifestDigest}
+principal     {issuer, subject, authorizedTeamIds[], roles[]}
+configuration {teamRevision, teamStatus, authorizedPrefixes[] {prefix, resourceType, scopeKey},
+               quotas {METRIC: {scope, limit, definitionRevision, overrideId?, overrideRevision?, overrideExpiresAt?}},
+               parameters {naming, rbac, limits, destructive, approvals, team{allowedRoles, environments}},
+               enforcement {policyId: enforce | shadow}}
+facts         {complete, missing[], stateToken, ownership {teamId, repositoryId, ownerTeamId},
+               actionFacts {actionId: {before, after}}, unchangedResources{}, principals[],
+               usage {METRIC: {scope, before, after, executionPeak}}, resourceOwners {"TYPE:name": repositoryId}}
+plan          null at MANIFEST; {id, digest, actions[] {actionId, operation (CREATE | UPDATE | DELETE), actionType,
+               resource {type, key, name, incarnationId}, payload, dependsOn[]}} at ACTION_PLAN
+manifest      {teamId, repositoryId, environment, topics[], identityPools[], rbac[], schemas[], serviceAccounts[], connectors[], flinkStatements[]}
+exceptions[]          ordinary exceptions selected by Governance {id, revision, policyId, policySemanticsVersion, constraintKey,
+                      subjectType (TEAM | PRINCIPAL), subject, scope {environments, repositories, resourceType,
+                      resourceSelector {type: ANY | EXACT | PREFIX, value}, stages[], operations[]}, validFrom, expiresAt}
+resourceExemptions[]  legacy exemptions of the resources detection reported {id, revision, teamId, resourceType, resourceKey,
+                      incarnationId, policyId, policySemanticsVersion, constraintKey, propertyPath, comparisonStrategy,
+                      toleratedCondition, status, validFrom?, expiresAt?}
+approvalEvidence[]    {approvalCaseId, requirementId, requirementVersion, target, approvers[], completedAt, expiresAt}
 ```
 
-Everything privileged comes from Governance's own sources (JWT, `team_configuration`, `repository_usage`,
-`quota_reservation`, `policy_exception`); bundles never fetch anything. The empty resource arrays (`schemas`,
-`serviceAccounts`, `connectors`, `flinkStatements`) are reserved for the Phase 6 resource-type expansion and stay empty
-until the Avro contracts carry them.
+Everything privileged comes from Governance's own sources (the JWT, the team profile, prefixes and quota tables, the
+Orchestrator's correlated response, the exception and exemption tables, the approval records); bundles never fetch
+anything and a client manifest can supply none of it. `before` is the confirmed state of the resource, `after` its
+effective state once the action is applied: an update that carries only a patch is still judged on every effective
+property. A missing fact is never read as "nothing to check": core reports it in `missingContext`.
 
 ## Output in one screen
 
 ```
-decision: ALLOW | DENY | REQUIRE_APPROVAL | ERROR
-violations[] {policyId, severity (DENY|HARD_DENY), message, resourceType, resourceName, bypassable, enforcement, exempted, exceptionId}
-approvals[]  {policyId, message, resourceType, resourceName, enforcement}
-matchedPolicies[], appliedExceptions[]
-ready (bool), bundles {name: contract_version}, contractVersion, revisions {name: revision}   (revisions: runtime only, absent under opa test and removed from fixtures)
+detection (violations)
+  contractVersion: 3, evaluationComplete, evaluatedPolicyGroups[], missingContext[], deferredChecks[] {policyId, reason}
+  findings[] {findingKey, policyId, policySemanticsVersion, constraintKey, effect (DENY | REQUIRE_APPROVAL | WARN),
+              grantKindsAccepted[], subjectKind, subjectKey, resourceType, resourceKey, incarnationId, propertyPath,
+              operation, actionId, enforcement (enforce | shadow), messageCode, message, details{}}
+  approvalRequirements[] {requirementId, requirementVersion, eligibleGroups[], quorum, requesterMayApprove,
+              expiresAfterSeconds, target {kind, manifestDigest, planDigest}, findingKeys[], message}
+
+final (decision)
+  contractVersion, evaluationComplete, evaluatedPolicyGroups[], missingContext[], deferredChecks[]
+  outcome: ALLOW | DENY | REQUIRE_APPROVAL
+  blockingFindings[]        denials no grant lifted
+  exemptedFindings[]        {findingKey, grantKind (PRINCIPAL_EXCEPTION | RESOURCE_LEGACY), grantId, grantRevision}
+  approvalRequirements[]    requirements still to be satisfied
+  satisfiedRequirements[]   {requirementId, approvalCaseId}
+  warnings[], shadowFindings[]
+  proposedExemptionUpdates[]  a bound an exempted update improves; applied only after the backend confirms the value
 ```
 
-Governance recomputes the outcome from `violations` and `approvals` and refuses the decision when its aggregate differs
-from `decision`; it also compares `revisions` with the expected release and requires `ready == true`.
+OPA decides. Governance checks that the two results are coherent (`DecisionAggregator`): every detected finding is
+blocking, exempted, pending or satisfied approval, warning, shadow or (at `MANIFEST` only) deferred; an exemption names
+a grant Governance supplied and a kind the finding accepts; the outcome matches the lists; both passes ran on the same
+bundle revisions, the ones of the active release. Anything else is recorded as `ERROR` and authorizes nothing.
+`ERROR` is Governance's own outcome: OPA reports an incomplete evaluation as `evaluationComplete: false` with outcome
+`DENY`, and the decision schema refuses `ALLOW` together with a blocking finding, an open requirement or missing context.
+
+## Findings, grants and stages
+
+- `findingKey` is `policyId:constraintKey:stage:resourceType:resourceKey:incarnationId:propertyPath:operation:actionId`
+  with `-` for an absent part. Exemptions are matched on the resource incarnation and the constraint, never on the
+  action id, which only lives for one plan attempt.
+- A policy lists the grant kinds it accepts in the catalogue (`acceptedGrantKinds`); the rule narrows them per
+  operation. A `CREATE` never accepts `RESOURCE_LEGACY`. A finding with no accepted kind is a hard denial.
+- A legacy exemption applies only at `ACTION_PLAN`, to the same incarnation, with the strategy the rule declares
+  (`details.legacyStrategy`) and the normalised values it supplies (`details.confirmed`, `details.proposed`):
+  `PRESERVE_EXACT` keeps the tolerated value, `MAXIMUM_BOUND` requires `proposed <= min(confirmed, tolerated)`,
+  `MINIMUM_BOUND` the mirror, `PERMISSION_SUBSET` no element outside the confirmed and tolerated sets.
+- While the manifest is admitted there is no incarnation and no before/after. A denial that an active exemption names is
+  then deferred to the plan stage (`deferredChecks`) instead of refusing a possibly grandfathered resource.
+- An ordinary exception never lifts an approval requirement. A requirement is satisfied only by evidence for the same
+  requirement, version and exact target, with a quorum of distinct eligible approvers, the requester excluded unless
+  the requirement says otherwise.
 
 ## Keeping the two copies equal
 
@@ -76,6 +126,6 @@ no-op because the sibling directory no longer exists.
 1. Edit the schema(s) and `CHANGELOG.md` (version, date, what changed, additive or breaking).
 2. Bump `contract_version` in all six bundles (`grep -rn 'contract_version :=' bundles/`).
 3. Adapt `tests/fixtures_test.rego` helpers, the fixtures (`scripts/eval-fixtures.sh --update`, review) and the tests.
-4. Governance: `OpaInputAssembler`, `OpaInputContractTest`, `supported-contract-majors` for a major; copy the schemas to
-   `contracts/opa/` while the repositories are one.
+4. Governance: `OpaInputAssembler`, `OpaDocuments`, `OpaInputContractTest`, `supported-contract-majors` for a major;
+   copy the schemas to `contracts/opa/` while the repositories are one.
 5. `scripts/validate.sh` green; for a major, follow the runbook order across environments.

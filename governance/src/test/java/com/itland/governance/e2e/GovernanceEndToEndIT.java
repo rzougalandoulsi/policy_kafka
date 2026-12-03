@@ -90,6 +90,8 @@ class GovernanceEndToEndIT {
   static final String AUDITOR = TestJwt.token("auditor-1", List.of(), List.of(), List.of("governance-auditor"));
 
   @Autowired JdbcClient jdbc;
+  @Autowired com.itland.governance.application.exceptions.GrantFreshnessGuard grantGuard;
+  @Autowired com.itland.governance.infrastructure.persistence.DecisionRepository decisionRepository;
   @Autowired ApprovalWorkflowService workflow;
   @Autowired ManagementService management;
   @Autowired SpringProcessEngineConfiguration engineConfiguration;
@@ -538,11 +540,16 @@ class GovernanceEndToEndIT {
     client.get().uri("/api/v1/admin/policies").header("Authorization", "Bearer " + DEV).exchange().expectStatus().isForbidden();
     List<Map<String, Object>> catalogue = client.get().uri("/api/v1/admin/policies").header("Authorization", "Bearer " + AUDITOR).exchange()
         .expectStatus().isOk().expectBody(List.class).returnResult().getResponseBody();
-    assertThat(catalogue).hasSize(20);
+    assertThat(catalogue).hasSize(21);
     assertThat(catalogue).allSatisfy(p -> assertThat(p.get("bundle")).isIn("core", "manifests", "naming", "quotas", "resources", "changes"));
     Map<String, Object> hardDeny = catalogue.stream().filter(p -> "RBAC_ADMIN_ROLE_FORBIDDEN".equals(p.get("policyId"))).findFirst().orElseThrow();
-    assertThat(hardDeny).containsEntry("severity", "HARD_DENY").containsEntry("bypassable", false);
+    assertThat(hardDeny).containsEntry("severity", "HARD_DENY").containsEntry("bypassable", false).containsEntry("acceptedGrantKinds", List.of())
+        .containsEntry("stages", List.of("MANIFEST", "ACTION_PLAN"));
     assertThat(catalogue.stream().filter(p -> Boolean.TRUE.equals(p.get("bypassable"))).count()).isEqualTo(16);
+    // Grant eligibility comes from the policy release: only an existing resource can keep an exempted name.
+    Map<String, Object> prefix = catalogue.stream().filter(p -> "AUTHORIZED_PREFIX_REQUIRED".equals(p.get("policyId"))).findFirst().orElseThrow();
+    assertThat(prefix).containsEntry("acceptedGrantKinds", List.of("PRINCIPAL_EXCEPTION", "RESOURCE_LEGACY")).containsEntry("legacyComparisonStrategy", "PRESERVE_EXACT")
+        .containsEntry("constraintKey", "AUTHORIZED_PREFIX").containsEntry("semanticsVersion", "1");
     assertThat(catalogue).extracting(p -> (String) p.get("policyId")).contains("AUTHORIZED_PREFIX_REQUIRED", "TEAM_QUOTA_EXCEEDED", "RESOURCE_OWNED_BY_OTHER_REPOSITORY").doesNotContain("TEAM_PREFIX_REQUIRED");
   }
 
@@ -614,7 +621,7 @@ class GovernanceEndToEndIT {
         .expectStatus().isEqualTo(422)
         .expectBody().jsonPath("$.violations[0].policyId").isEqualTo("TEAM_QUOTA_EXCEEDED")
         .jsonPath("$.violations[0].resourceName").isEqualTo("topics")
-        .jsonPath("$.violations[0].message").value(m -> assertThat((String) m).contains("would use 5 topics").contains("quota is 4"));
+        .jsonPath("$.violations[0].message").value(m -> assertThat((String) m).contains("would use 5 TOPICS").contains("quota is 4").contains("3 before this change"));
     String repo2 = (String) submitAccepted(DEV, manifest("repo-2", "development", List.of(topic("team-a.repo2.events", 1)), List.of())).get("requestId");
     awaitStatus(repo2, "COMPLETED");
 
@@ -672,8 +679,15 @@ class GovernanceEndToEndIT {
     client.get().uri("/api/v1/admin/shadow-findings").header("Authorization", "Bearer " + DEV).exchange().expectStatus().isForbidden();
     List<Map<String, Object>> findings = client.get().uri("/api/v1/admin/shadow-findings?policyId=AUTHORIZED_PREFIX_REQUIRED&teamId=team-a").header("Authorization", "Bearer " + AUDITOR).exchange()
         .expectStatus().isOk().expectBody(List.class).returnResult().getResponseBody();
-    assertThat(findings.stream().filter(f -> requestId.equals(f.get("requestId")))).hasSize(2)
-        .allSatisfy(f -> assertThat(f).containsEntry("kind", "VIOLATION").containsEntry("stage", "REQUEST").containsEntry("environment", "development"));
+    // Both declared names at admission; at the plan stage only the topic the plan creates (shared.events already exists).
+    assertThat(findings.stream().filter(f -> requestId.equals(f.get("requestId")) && "REQUEST".equals(f.get("stage")))).hasSize(2)
+        .allSatisfy(f -> assertThat(f).containsEntry("kind", "VIOLATION").containsEntry("environment", "development"));
+    assertThat(findings.stream().filter(f -> requestId.equals(f.get("requestId")) && "ACTION_PLAN".equals(f.get("stage")))).hasSize(1)
+        .allSatisfy(f -> assertThat((String) f.get("message")).contains("other.thing"));
+    assertThat(jdbc.sql("""
+        SELECT e.stage || ':' || f.disposition || ':' || coalesce(f.operation, '-') FROM policy_finding f JOIN policy_evaluation e ON e.id = f.evaluation_id
+        WHERE e.request_id = :r ORDER BY e.evaluation_time, f.finding_key""").param("r", requestId).query(String.class).list())
+        .containsExactly("MANIFEST:SHADOW:-", "MANIFEST:SHADOW:-", "ACTION_PLAN:SHADOW:CREATE");
     String prometheus = client.get().uri("/actuator/prometheus").exchange().expectStatus().isOk().expectBody(String.class).returnResult().getResponseBody();
     assertThat(prometheus).contains("governance_shadow_findings_total{kind=\"VIOLATION\",policyId=\"AUTHORIZED_PREFIX_REQUIRED\"");
 
@@ -886,8 +900,28 @@ class GovernanceEndToEndIT {
     client.get().uri("/api/v2/requests/" + requestId).header("Authorization", "Bearer " + OUTSIDER).exchange().expectStatus().isForbidden();
 
     // Evidence of the request: what was submitted, what was planned, what the backend confirmed.
-    assertThat(jdbc.sql("SELECT artifact_type FROM request_artifact WHERE request_id = :r ORDER BY created_at, id").param("r", requestId).query(String.class).list())
-        .containsExactly("SUBMISSION", "PLAN", "EXECUTION_RESULT");
+    List<String> artifacts = jdbc.sql("SELECT artifact_type FROM request_artifact WHERE request_id = :r ORDER BY created_at, id").param("r", requestId).query(String.class).list();
+    assertThat(artifacts.stream().filter(t -> List.of("SUBMISSION", "PLAN", "EXECUTION_RESULT").contains(t))).containsExactly("SUBMISSION", "PLAN", "EXECUTION_RESULT");
+    // Each of the two evaluations keeps its base context, its final input and both OPA results.
+    assertThat(artifacts.stream().filter("EVALUATION_CONTEXT"::equals)).hasSize(4);
+    assertThat(artifacts.stream().filter("DETECTION_RESULT"::equals)).hasSize(2);
+    assertThat(artifacts.stream().filter("FINAL_RESULT"::equals)).hasSize(2);
+    List<Map<String, Object>> evaluations = jdbc.sql("""
+        SELECT stage, attempt_number, state, outcome, plan_id, base_context_digest, policy_release_id,
+               detector_bundle_revisions::text AS detector, final_bundle_revisions::text AS final, configuration_revisions::text AS revisions
+        FROM policy_evaluation WHERE request_id = :r ORDER BY evaluation_time""").param("r", requestId).query().listOfRows();
+    assertThat(evaluations).extracting(e -> e.get("stage") + ":" + e.get("attempt_number") + ":" + e.get("state") + ":" + e.get("outcome"))
+        .containsExactly("MANIFEST:1:COMPLETED:ALLOW", "ACTION_PLAN:1:COMPLETED:ALLOW");
+    assertThat(evaluations).allSatisfy(e -> {
+      // Both passes ran on the same six revisions, the ones of the active release.
+      assertThat(e.get("detector")).isEqualTo(e.get("final"));
+      assertThat((String) e.get("detector")).contains("core").contains("naming").contains("changes");
+      assertThat((String) e.get("base_context_digest")).hasSize(64);
+      assertThat((String) e.get("policy_release_id")).startsWith("rel-");
+      assertThat((String) e.get("revisions")).contains("policyConfiguration").contains("team");
+    });
+    assertThat(evaluations.get(0).get("plan_id")).isNull();
+    assertThat(evaluations.get(1).get("plan_id")).isNotNull();
     // Admission, plan evaluation and the execution result each ran as one durable work item.
     assertThat(jdbc.sql("SELECT work_type || ':' || status FROM governance_work_item WHERE request_id = :r ORDER BY created_at, id").param("r", requestId)
         .query(String.class).list()).containsExactly("EVALUATE_MANIFEST:DONE", "PROCESS_PLAN:DONE", "APPLY_RESULT:DONE");
@@ -1231,6 +1265,163 @@ class GovernanceEndToEndIT {
     client.get().uri("/api/v1/admin/policy-releases/active").header("Authorization", "Bearer " + AUDITOR).exchange().expectStatus().isOk();
     assertThat(jdbc.sql("SELECT count(*) FROM policy_release").query(Long.class).single()).isEqualTo(rows);
     client.get().uri("/api/v1/admin/policy-releases").header("Authorization", "Bearer " + DEV).exchange().expectStatus().isForbidden();
+  }
+
+  private Map<String, Object> createException(Map<String, Object> body) {
+    return client.post().uri("/api/v1/admin/exceptions").header("Authorization", "Bearer " + ADMIN).contentType(MediaType.APPLICATION_JSON).bodyValue(body)
+        .exchange().expectStatus().isOk().expectHeader().valueEquals("ETag", "\"1\"").expectBody(Map.class).returnResult().getResponseBody();
+  }
+
+  private List<String> findingsOf(String requestId) {
+    return jdbc.sql("""
+        SELECT e.stage || ':' || f.policy_id || ':' || f.disposition || ':' || coalesce(f.operation, '-') || ':' || f.resource_key
+        FROM policy_finding f JOIN policy_evaluation e ON e.id = f.evaluation_id
+        WHERE e.request_id = :r ORDER BY e.evaluation_time, f.finding_key""").param("r", requestId).query(String.class).list();
+  }
+
+  @Test
+  @Order(35)
+  @SuppressWarnings("unchecked")
+  void ordinaryExceptionCarriesAScopeAndARevisionAndIsRecordedWithTheFindingItLifts() {
+    // A selector is a literal name, a prefix or anything: a wider glob is refused, because Java and Rego would have to agree on it.
+    Map<String, Object> base = Map.of("policyId", "AUTHORIZED_PREFIX_REQUIRED", "teamId", "team-a", "environment", "development",
+        "expiresAt", Instant.now().plus(Duration.ofDays(1)).toString(), "reason", "billing topics keep their name");
+    Map<String, Object> glob = new java.util.HashMap<>(base);
+    glob.put("resourcePattern", "old-*-v1");
+    client.post().uri("/api/v1/admin/exceptions").header("Authorization", "Bearer " + ADMIN).contentType(MediaType.APPLICATION_JSON).bodyValue(glob)
+        .exchange().expectStatus().isBadRequest();
+    Map<String, Object> exact = new java.util.HashMap<>(base);
+    exact.put("resourcePattern", "old-billing");
+    exact.put("constraintKey", "AUTHORIZED_PREFIX");
+    exact.put("resourceType", "TOPIC");
+    Map<String, Object> created = createException(exact);
+    String exceptionId = (String) created.get("id");
+    assertThat(created).containsEntry("status", "ACTIVE").containsEntry("revision", 1).containsEntry("subjectType", "TEAM").containsEntry("constraintKey", "AUTHORIZED_PREFIX");
+    Map<String, Object> scope = (Map<String, Object>) created.get("scope");
+    assertThat(scope).containsEntry("resourceSelector", Map.of("type", "EXACT", "value", "old-billing")).containsEntry("resourceType", "TOPIC")
+        .containsEntry("environments", Map.of("mode", "EXACT", "ids", List.of("development"))).containsEntry("repositories", Map.of("mode", "ANY"));
+
+    // The exception lifts the finding at admission and again at the plan stage, where the topic is created.
+    List<Map<String, Object>> topics = List.of(topic("team-a.legacy.ok", 1), topic("old-billing", 1));
+    String requestId = (String) submitAccepted(DEV, manifest("repo-legacy", "development", topics, List.of())).get("requestId");
+    awaitStatus(requestId, "COMPLETED");
+    assertThat(findingsOf(requestId)).containsExactly(
+        "MANIFEST:AUTHORIZED_PREFIX_REQUIRED:EXEMPTED:-:development/old-billing",
+        "ACTION_PLAN:AUTHORIZED_PREFIX_REQUIRED:EXEMPTED:CREATE:development/old-billing");
+    assertThat(jdbc.sql("""
+        SELECT DISTINCT f.policy_exception_id || ':' || f.applied_grant_revision FROM policy_finding f JOIN policy_evaluation e ON e.id = f.evaluation_id
+        WHERE e.request_id = :r""").param("r", requestId).query(String.class).list()).containsExactly(exceptionId + ":1");
+    assertThat(jdbc.sql("SELECT exception_versions::text FROM policy_evaluation WHERE request_id = :r AND stage = 'ACTION_PLAN'").param("r", requestId)
+        .query(String.class).single()).contains(exceptionId).contains("PRINCIPAL_EXCEPTION");
+    Map<String, Object> stage2 = decisions(requestId).get(1);
+    assertThat((List<Map<String, Object>>) stage2.get("violations")).singleElement()
+        .satisfies(v -> assertThat(v).containsEntry("disposition", "EXEMPTED").containsEntry("exceptionId", exceptionId).containsEntry("exempted", true));
+
+    // A15: a grant revoked after the evaluation invalidates the decision that used it.
+    var decision = decisionRepository.findByRequest(requestId).get(1);
+    var evidence = new com.itland.governance.domain.decision.EvaluationEvidence(Instant.now(), "COMPLETED", null, null, null, null, null, null, Map.of(), Map.of(),
+        null, null, Map.of(), List.of(), List.of(new com.itland.governance.domain.decision.EvaluationEvidence.Finding("k", "AUTHORIZED_PREFIX_REQUIRED", "1",
+            "AUTHORIZED_PREFIX", "RESOURCE", "TOPIC:development/old-billing", "TOPIC", "development/old-billing", null, "/name", "CREATE", "a", "DENY", "EXEMPTED",
+            "PRINCIPAL_EXCEPTION", exceptionId, 1L, null, "c", "m", Map.of())), null, null);
+    var withEvidence = new com.itland.governance.domain.decision.GovernanceDecision(decision.id(), decision.requestId(), decision.planId(), decision.stage(),
+        decision.type(), decision.policyRevision(), decision.policyRevisions(), decision.configurationVersion(), decision.digest(), decision.matchedPolicies(),
+        decision.violations(), decision.approvalRequirements(), decision.appliedExceptions(), null, 1L, decision.evaluatedAt(), evidence);
+    assertThat(grantGuard.firstStale(withEvidence, Instant.now())).isEmpty();
+
+    // Revocation is version-checked and moves the revision.
+    client.post().uri("/api/v1/admin/exceptions/" + exceptionId + "/revoke").header("Authorization", "Bearer " + ADMIN).header("If-Match", "\"7\"")
+        .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("reason", "wrong revision")).exchange()
+        .expectStatus().isEqualTo(412).expectBody().jsonPath("$.code").isEqualTo("REVISION_MISMATCH");
+    client.post().uri("/api/v1/admin/exceptions/" + exceptionId + "/revoke").header("Authorization", "Bearer " + DEV).exchange().expectStatus().isForbidden();
+    client.post().uri("/api/v1/admin/exceptions/" + exceptionId + "/revoke").header("Authorization", "Bearer " + ADMIN).header("If-Match", "\"1\"")
+        .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("reason", "name is being migrated")).exchange()
+        .expectStatus().isOk().expectHeader().valueEquals("ETag", "\"2\"")
+        .expectBody().jsonPath("$.status").isEqualTo("REVOKED").jsonPath("$.revision").isEqualTo(2).jsonPath("$.revokeReason").isEqualTo("name is being migrated");
+    assertThat(grantGuard.firstStale(withEvidence, Instant.now())).hasValueSatisfying(g -> assertThat(g).contains(exceptionId).contains("revision 1"));
+    client.get().uri("/api/v1/admin/exceptions?teamId=team-a&status=REVOKED&policyId=AUTHORIZED_PREFIX_REQUIRED").header("Authorization", "Bearer " + AUDITOR).exchange()
+        .expectStatus().isOk().expectBody().jsonPath("$[?(@.id == '" + exceptionId + "')]").exists();
+
+    // Without the grant the existing name is refused again at admission.
+    submit(DEV, manifest("repo-legacy", "development", topics, List.of()), "legacy-" + UUID.randomUUID()).expectStatus().isEqualTo(422)
+        .expectBody().jsonPath("$.violations[0].policyId").isEqualTo("AUTHORIZED_PREFIX_REQUIRED").jsonPath("$.violations[0].disposition").isEqualTo("BLOCKING");
+  }
+
+  @Test
+  @Order(36)
+  @SuppressWarnings("unchecked")
+  void resourceExemptionKeepsAnExistingNameButNeverANewOrRecreatedOne() {
+    // The topic old-billing exists (previous test) and its name has no grant any more. Enrol it: one resource lifetime, one exempted violation.
+    jdbc.sql("""
+        INSERT INTO resource_exemption (id, team_id, resource_type, resource_key, incarnation_id, original_repository_id, evidence_reference, created_at)
+        VALUES ('rex-it-1', 'team-a', 'TOPIC', 'development/old-billing', 'inc-enrolled', 'repo-legacy', 'enrolment-ticket-1', now())""").update();
+    jdbc.sql("""
+        INSERT INTO resource_exemption_rule (id, resource_exemption_id, policy_id, policy_semantics_version, constraint_key, property_path,
+          comparison_strategy, tolerated_condition, valid_from, updated_at)
+        VALUES ('rule-it-1', 'rex-it-1', 'AUTHORIZED_PREFIX_REQUIRED', '1', 'AUTHORIZED_PREFIX', '/name', 'PRESERVE_EXACT',
+          '{"schemaVersion": 1, "value": "old-billing"}'::jsonb, now() - interval '1 day', now())""").update();
+
+    // A05: the unchanged resource no longer blocks the manifest. Admission cannot tell an existing resource from a new
+    // one, so it defers the finding to the plan stage; the plan does not touch the topic, so nothing is left to judge.
+    List<Map<String, Object>> kept = List.of(topic("team-a.legacy.ok", 1), topic("old-billing", 1), topic("team-a.legacy.new", 1));
+    String requestId = (String) submitAccepted(DEV, manifest("repo-legacy", "development", kept, List.of())).get("requestId");
+    awaitStatus(requestId, "COMPLETED");
+    assertThat(findingsOf(requestId)).containsExactly("MANIFEST:AUTHORIZED_PREFIX_REQUIRED:DEFERRED:-:development/old-billing");
+    Map<String, Object> admission = decisions(requestId).get(0);
+    assertThat(admission).containsEntry("type", "ALLOW");
+    assertThat((List<Map<String, Object>>) admission.get("violations")).singleElement()
+        .satisfies(v -> assertThat(v).containsEntry("disposition", "DEFERRED").containsEntry("exempted", false).containsEntry("resourceName", "old-billing"));
+    // The selected rule is recorded with the evaluation, although admission exempted nothing with it.
+    assertThat(jdbc.sql("SELECT exception_versions::text FROM policy_evaluation WHERE request_id = :r AND stage = 'MANIFEST'").param("r", requestId)
+        .query(String.class).single()).contains("rule-it-1").contains("RESOURCE_LEGACY").contains("rex-it-1");
+    // Nothing was looked up at the plan stage: no finding there accepted a legacy grant.
+    assertThat(jdbc.sql("SELECT exception_versions::text FROM policy_evaluation WHERE request_id = :r AND stage = 'ACTION_PLAN'").param("r", requestId)
+        .query(String.class).single()).isEqualTo("[]");
+
+    // The exemption covers that resource and that constraint only: another non-compliant name is still refused.
+    List<Map<String, Object>> another = List.of(topic("team-a.legacy.ok", 1), topic("old-billing", 1), topic("team-a.legacy.new", 1), topic("old-invoices", 1));
+    submit(DEV, manifest("repo-legacy", "development", another, List.of()), "legacy-" + UUID.randomUUID()).expectStatus().isEqualTo(422)
+        .expectBody().jsonPath("$.violations.length()").isEqualTo(2)
+        .jsonPath("$.violations[?(@.disposition == 'BLOCKING')].resourceName").isEqualTo("old-invoices")
+        .jsonPath("$.violations[?(@.disposition == 'DEFERRED')].resourceName").isEqualTo("old-billing");
+
+    // A06: delete the topic, then declare it again. Admission still defers (the exemption names the key), but the plan
+    // now creates a new lifetime, and a creation never accepts a legacy grant: the plan is rejected.
+    List<Map<String, Object>> without = List.of(topic("team-a.legacy.ok", 1), topic("team-a.legacy.new", 1));
+    awaitStatus((String) submitAccepted(DEV, manifest("repo-legacy", "development", without, List.of())).get("requestId"), "COMPLETED");
+    String recreated = (String) submitAccepted(DEV, manifest("repo-legacy", "development", kept, List.of())).get("requestId");
+    awaitStatus(recreated, "PLAN_REJECTED");
+    assertThat(findingsOf(recreated)).containsExactly(
+        "MANIFEST:AUTHORIZED_PREFIX_REQUIRED:DEFERRED:-:development/old-billing",
+        "ACTION_PLAN:AUTHORIZED_PREFIX_REQUIRED:BLOCKING:CREATE:development/old-billing");
+    assertThat(commandsSent(recreated, "AUTHORIZE_PLAN")).as("a rejected plan is never authorized").isZero();
+    assertThat(jdbc.sql("""
+        SELECT f.details ->> 'resourceName' FROM policy_finding f JOIN policy_evaluation e ON e.id = f.evaluation_id
+        WHERE e.request_id = :r AND e.stage = 'ACTION_PLAN'""").param("r", recreated).query(String.class).single()).isEqualTo("old-billing");
+
+    // Administration: inspection for auditors, version-checked revocation for administrators, no enrolment endpoint.
+    client.get().uri("/api/v1/admin/resource-exemptions?teamId=team-a").header("Authorization", "Bearer " + DEV).exchange().expectStatus().isForbidden();
+    client.get().uri("/api/v1/admin/resource-exemptions?teamId=team-a&status=ACTIVE").header("Authorization", "Bearer " + AUDITOR).exchange()
+        .expectStatus().isOk().expectBody().jsonPath("$.length()").isEqualTo(1).jsonPath("$[0].id").isEqualTo("rex-it-1")
+        .jsonPath("$[0].incarnationId").isEqualTo("inc-enrolled").jsonPath("$[0].rules[0].comparisonStrategy").isEqualTo("PRESERVE_EXACT")
+        .jsonPath("$[0].rules[0].toleratedCondition").isEqualTo("old-billing");
+    client.get().uri("/api/v1/admin/resource-exemptions/rex-it-1").header("Authorization", "Bearer " + AUDITOR).exchange()
+        .expectStatus().isOk().expectHeader().valueEquals("ETag", "\"1\"");
+    client.get().uri("/api/v1/admin/resource-exemptions/rex-missing").header("Authorization", "Bearer " + AUDITOR).exchange().expectStatus().isNotFound();
+    client.post().uri("/api/v1/admin/resource-exemptions").header("Authorization", "Bearer " + ADMIN).contentType(MediaType.APPLICATION_JSON)
+        .bodyValue(Map.of("teamId", "team-a")).exchange().expectStatus().isEqualTo(405).expectBody().jsonPath("$.code").isEqualTo("METHOD_NOT_ALLOWED");
+    client.post().uri("/api/v1/admin/resource-exemptions/rex-it-1/revoke").header("Authorization", "Bearer " + ADMIN).contentType(MediaType.APPLICATION_JSON)
+        .bodyValue(Map.of("reason", "no revision")).exchange().expectStatus().isEqualTo(428);
+    client.post().uri("/api/v1/admin/resource-exemptions/rex-it-1/revoke").header("Authorization", "Bearer " + ADMIN).header("If-Match", "\"9\"")
+        .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("reason", "stale")).exchange().expectStatus().isEqualTo(412);
+    client.post().uri("/api/v1/admin/resource-exemptions/rex-it-1/revoke").header("Authorization", "Bearer " + ADMIN).header("If-Match", "\"1\"")
+        .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("reason", "resource was recreated")).exchange()
+        .expectStatus().isOk().expectHeader().valueEquals("ETag", "\"2\"")
+        .expectBody().jsonPath("$.status").isEqualTo("REVOKED").jsonPath("$.rules[0].status").isEqualTo("REVOKED").jsonPath("$.rules[0].revision").isEqualTo(2);
+    assertThat(jdbc.sql("SELECT count(*) FROM audit_event WHERE action = 'RESOURCE_EXEMPTION_REVOKED' AND target_id = 'rex-it-1'").query(Long.class).single()).isEqualTo(1);
+
+    // Revoked: the name is an ordinary violation again, at admission.
+    submit(DEV, manifest("repo-legacy", "development", kept, List.of()), "legacy-" + UUID.randomUUID()).expectStatus().isEqualTo(422)
+        .expectBody().jsonPath("$.violations[0].disposition").isEqualTo("BLOCKING");
   }
 
 }

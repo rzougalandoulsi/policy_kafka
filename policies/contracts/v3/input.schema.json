@@ -160,7 +160,8 @@
       "properties": {
         "teamRevision": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 0,
+          "description": "0 for a team without a stored profile (it evaluates against the default prefix)."
         },
         "teamStatus": {
           "type": "string",
@@ -445,6 +446,14 @@
               }
             },
             "additionalProperties": false
+          }
+        },
+        "resourceOwners": {
+          "type": "object",
+          "description": "\"TYPE:name\" -> repository that owns the resource in the confirmed state of the environment. Only resources this request declares or creates need an entry.",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
           }
         }
       },

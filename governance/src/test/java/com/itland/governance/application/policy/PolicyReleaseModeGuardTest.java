@@ -33,9 +33,9 @@ class PolicyReleaseModeGuardTest {
   static final Json JSON = new Json(JsonMapper.builder().build());
 
   static GovernanceProperties.Opa opa(String mode, String file) {
-    return new GovernanceProperties.Opa("http://opa", "/v1/data/governance/core/decision", "/v1/data/governance/core/policy_catalog", "/v1/data/governance/core/ready",
-        List.of("core", "manifests", "naming", "quotas", "resources", "changes"), Duration.ofSeconds(1), Duration.ofSeconds(1), 0, Duration.ofMillis(1), true, "t", "2.0",
-        List.of("1", "2"), mode, file);
+    return new GovernanceProperties.Opa("http://opa", "/v1/data/governance/core/evaluation", "/v1/data/governance/core/policy_catalog", "/v1/data/governance/core/ready",
+        List.of("core", "manifests", "naming", "quotas", "resources", "changes"), Duration.ofSeconds(1), Duration.ofSeconds(1), 0, Duration.ofMillis(1), true, "t", "3",
+        List.of("3"), mode, file);
   }
 
   static GovernanceProperties properties(GovernanceProperties.Opa opa) {
