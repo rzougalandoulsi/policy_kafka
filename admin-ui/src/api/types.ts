@@ -694,6 +694,58 @@ export interface RequestView {
   statusUrl: string;
 }
 
+export const REQUEST_STATUSES: readonly RequestStatus[] = [
+  'RECEIVED',
+  'VALIDATING_MANIFEST',
+  'WAITING_FOR_CONTEXT',
+  'WAITING_FOR_PLAN',
+  'VALIDATING_PLAN',
+  'PENDING_APPROVAL',
+  'READY_FOR_EXECUTION',
+  'EXECUTING',
+  'COMPLETED',
+  'DRY_RUN_COMPLETED',
+  'REJECTED',
+  'FAILED',
+  'RECOVERY_REQUIRED',
+  'CANCELLED',
+  'EXPIRED',
+];
+
+/** RequestV2Dtos.RequestSummary: one line of the request list. */
+export interface RequestSummary {
+  requestId: string;
+  kind: 'MANIFEST_SUBMISSION' | 'TEAM_REGISTRATION';
+  status: RequestStatus;
+  statusReasonCode: string | null;
+  terminal: boolean;
+  mode: 'APPLY' | 'DRY_RUN';
+  teamId: string;
+  repositoryId: string | null;
+  environment: string | null;
+  submittedBy: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+  statusUrl: string;
+}
+
+/** RequestV2Dtos.RequestPage; `nextCursor` is null on the last page. */
+export interface RequestPage {
+  requests: RequestSummary[];
+  nextCursor: string | null;
+}
+
+export interface RequestListQuery {
+  teamId?: string;
+  environment?: string;
+  repositoryId?: string;
+  status?: RequestStatus;
+  /** true: not ended; false: ended. Ignored by the API when `status` is given. */
+  open?: boolean;
+  limit?: number;
+}
+
 /** RequestV2Dtos.PlanAttempt */
 export interface PlanAttempt {
   id: string;

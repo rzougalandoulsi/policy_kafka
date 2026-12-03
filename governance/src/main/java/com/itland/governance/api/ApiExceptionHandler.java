@@ -86,6 +86,12 @@ public class ApiExceptionHandler {
     return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiError.of(e.code(), e.getMessage()));
   }
 
+  @ExceptionHandler(SubmissionExceptions.EvaluationRefusedException.class)
+  public ResponseEntity<ApiError> evaluationRefused(SubmissionExceptions.EvaluationRefusedException e) {
+    return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
+        .body(new ApiError(e.code(), e.getMessage(), Instant.now(), List.of(), Map.of("requestId", e.decision().requestId(), "decisionId", e.decision().id())));
+  }
+
   @ExceptionHandler(SubmissionExceptions.EvaluationUnavailableException.class)
   public ResponseEntity<ApiError> evaluationUnavailable(SubmissionExceptions.EvaluationUnavailableException e) {
     return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header("Retry-After", "10")

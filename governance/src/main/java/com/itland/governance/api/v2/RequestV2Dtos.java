@@ -58,6 +58,20 @@ public final class RequestV2Dtos {
     }
   }
 
+  /** One line of the request list: no manifest, no plan detail. */
+  public record RequestSummary(String requestId, String kind, String status, String statusReasonCode, boolean terminal, String mode, String teamId,
+                               String repositoryId, String environment, String submittedBy, Instant createdAt, Instant updatedAt,
+                               Instant completedAt, String statusUrl) {
+    static RequestSummary of(com.itland.governance.infrastructure.persistence.ManifestRequestRepository.Summary s) {
+      RequestProjection p = RequestProjection.of(s.status(), s.planId(), s.statusReasonCode());
+      return new RequestSummary(s.id(), s.kind(), p.status().name(), p.reasonCode(), p.status().terminal(), s.mode(), s.teamId(), s.repositoryId(),
+          s.environment(), s.principalId(), s.createdAt(), s.updatedAt(), s.completedAt(), RequestV2Dtos.statusUrl(s.id()));
+    }
+  }
+
+  /** {@code nextCursor} is null on the last page; otherwise pass it as {@code cursor} for the next one. */
+  public record RequestPage(List<RequestSummary> requests, String nextCursor) {}
+
   public record PlanAttempt(String id, int attempt, String externalPlanId, String digest, String manifestDigest, String status,
                             Instant validUntil, Instant createdAt, Instant updatedAt) {
     static PlanAttempt of(RequestPlan p) {

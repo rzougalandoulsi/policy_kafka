@@ -119,6 +119,10 @@ public class GovernanceMetrics {
     Counter.builder("governance.artifacts.purged").register(registry).increment(count);
   }
 
+  public void recordMessagingPurged(String table, long count) {
+    Counter.builder("governance.messaging.purged").tag("table", table).register(registry).increment(count);
+  }
+
   public void workPending(long v) { workPending.set(v); }
   public void workBlocked(long v) { workBlocked.set(v); }
   public void workOldestSeconds(long v) { workOldestSeconds.set(v); }

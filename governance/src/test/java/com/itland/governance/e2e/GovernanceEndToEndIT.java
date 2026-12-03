@@ -414,6 +414,12 @@ class GovernanceEndToEndIT {
     assertThat(jdbc.sql("SELECT count(*) FROM kafka_outbox WHERE request_id = :r AND headers->>'commandType' = 'AUTHORIZE_PLAN'").param("r", delete).query(Long.class).single()).isEqualTo(1L);
     Map<String, Object> resolved = client.get().uri("/api/v1/approvals/" + approvalId).header("Authorization", "Bearer " + APPROVER).exchange()
         .expectStatus().isOk().expectBody(Map.class).returnResult().getResponseBody();
+    // The list carries the tally too, not only the detail.
+    List<Map<String, Object>> approved = client.get().uri("/api/v1/approvals?status=APPROVED").header("Authorization", "Bearer " + APPROVER).exchange()
+        .expectStatus().isOk().expectBody(List.class).returnResult().getResponseBody();
+    Map<String, Object> listed = approved.stream().filter(x -> approvalId.equals(x.get("id"))).findFirst().orElseThrow();
+    assertThat(((List<Map<String, Object>>) listed.get("requirements")).get(0)).containsEntry("approvals", 1).containsEntry("satisfied", true);
+    assertThat(((List<Map<String, Object>>) approval.get("requirements")).get(0)).containsEntry("approvals", 0).containsEntry("satisfied", false);
     Map<String, Object> approvalRow = (Map<String, Object>) resolved.get("approval");
     assertThat(approvalRow).containsEntry("roundNumber", 1).hasEntrySatisfying("processInstanceId", v -> assertThat(v).isNotNull())
         .hasEntrySatisfying("evidenceExpiresAt", v -> assertThat(v).isNotNull());
@@ -1179,6 +1185,9 @@ class GovernanceEndToEndIT {
         .expectStatus().isEqualTo(412).expectBody().jsonPath("$.code").isEqualTo("REVISION_MISMATCH");
     client.post().uri("/api/v1/admin/teams/team-a/prefixes").header("Authorization", "Bearer " + ADMIN)
         .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("prefix", "team-*")).exchange().expectStatus().isBadRequest();
+    // A prefix applies everywhere: a scope the policies would not honour is refused, not stored.
+    client.post().uri("/api/v1/admin/teams/team-a/prefixes").header("Authorization", "Bearer " + ADMIN)
+        .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("prefix", "prod-a.", "scopeKey", "ENV:production")).exchange().expectStatus().isBadRequest();
     client.post().uri("/api/v1/admin/teams/team-a/prefixes").header("Authorization", "Bearer " + ADMIN)
         .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("prefix", "shared-a.")).exchange().expectStatus().isEqualTo(409);
     List<Map<String, Object>> both = List.of(topic("team-a.gov.one", 1), topic("shared-a.gov.two", 1));
@@ -1593,5 +1602,58 @@ class GovernanceEndToEndIT {
     // Nothing was stored and the refusal is counted.
     assertThat(jdbc.sql("SELECT count(*) FROM governance_request").query(Long.class).single()).isEqualTo(before);
     assertThat(meters.get("governance.limits.exceeded").tag("limit", "manifest").counter().count()).isEqualTo(2.0);
+  }
+
+  @Test
+  @Order(40)
+  void requestsAreListedNewestFirstWithFiltersPagesAndTeamScopedAccess() {
+    Map<String, Object> first = client.get().uri("/api/v2/requests?limit=2").header("Authorization", "Bearer " + AUDITOR).exchange()
+        .expectStatus().isOk().expectBody(Map.class).returnResult().getResponseBody();
+    List<Map<String, Object>> page1 = (List<Map<String, Object>>) first.get("requests");
+    assertThat(page1).hasSize(2);
+    assertThat(page1.get(0)).containsKeys("requestId", "status", "teamId", "createdAt", "statusUrl").doesNotContainKey("manifest");
+    assertThat((String) page1.get(0).get("createdAt")).isGreaterThanOrEqualTo((String) page1.get(1).get("createdAt"));
+    String cursor = (String) first.get("nextCursor");
+    assertThat(cursor).isNotNull();
+
+    Map<String, Object> second = client.get().uri(b -> b.path("/api/v2/requests").queryParam("limit", 2).queryParam("cursor", cursor).build())
+        .header("Authorization", "Bearer " + AUDITOR).exchange().expectStatus().isOk().expectBody(Map.class).returnResult().getResponseBody();
+    List<Map<String, Object>> page2 = (List<Map<String, Object>>) second.get("requests");
+    assertThat(page2).isNotEmpty().extracting(r -> r.get("requestId")).doesNotContainAnyElementsOf(page1.stream().map(r -> r.get("requestId")).toList());
+
+    // Walking every page returns each request exactly once.
+    long total = jdbc.sql("SELECT count(*) FROM governance_request").query(Long.class).single();
+    java.util.Set<Object> seen = new java.util.HashSet<>();
+    String next = null;
+    do {
+      String at = next;
+      Map<String, Object> page = client.get().uri(b -> at == null ? b.path("/api/v2/requests").queryParam("limit", 200).build()
+              : b.path("/api/v2/requests").queryParam("limit", 200).queryParam("cursor", at).build())
+          .header("Authorization", "Bearer " + AUDITOR).exchange().expectStatus().isOk().expectBody(Map.class).returnResult().getResponseBody();
+      ((List<Map<String, Object>>) page.get("requests")).forEach(r -> assertThat(seen.add(r.get("requestId"))).isTrue());
+      next = (String) page.get("nextCursor");
+    } while (next != null);
+    assertThat((long) seen.size()).isEqualTo(total);
+
+    List<Map<String, Object>> completed = (List<Map<String, Object>>) client.get().uri("/api/v2/requests?status=COMPLETED&teamId=team-a")
+        .header("Authorization", "Bearer " + AUDITOR).exchange().expectStatus().isOk().expectBody(Map.class).returnResult().getResponseBody().get("requests");
+    assertThat(completed).isNotEmpty().allSatisfy(r -> assertThat(r).containsEntry("status", "COMPLETED").containsEntry("teamId", "team-a").containsEntry("terminal", true));
+    List<Map<String, Object>> ended = (List<Map<String, Object>>) client.get().uri("/api/v2/requests?open=false&limit=200")
+        .header("Authorization", "Bearer " + AUDITOR).exchange().expectStatus().isOk().expectBody(Map.class).returnResult().getResponseBody().get("requests");
+    assertThat(ended).isNotEmpty().allSatisfy(r -> assertThat(r).containsEntry("terminal", true));
+    List<Map<String, Object>> open = (List<Map<String, Object>>) client.get().uri("/api/v2/requests?open=true&limit=200")
+        .header("Authorization", "Bearer " + AUDITOR).exchange().expectStatus().isOk().expectBody(Map.class).returnResult().getResponseBody().get("requests");
+    assertThat(open).allSatisfy(r -> assertThat(r).containsEntry("terminal", false));
+
+    // A team member lists the requests of a team they belong to, and only those.
+    client.get().uri("/api/v2/requests").header("Authorization", "Bearer " + DEV).exchange().expectStatus().isForbidden();
+    client.get().uri("/api/v2/requests?teamId=team-a").header("Authorization", "Bearer " + OUTSIDER).exchange().expectStatus().isForbidden();
+    List<Map<String, Object>> mine = (List<Map<String, Object>>) client.get().uri("/api/v2/requests?teamId=team-a").header("Authorization", "Bearer " + DEV)
+        .exchange().expectStatus().isOk().expectBody(Map.class).returnResult().getResponseBody().get("requests");
+    assertThat(mine).isNotEmpty().allSatisfy(r -> assertThat(r).containsEntry("teamId", "team-a"));
+
+    client.get().uri("/api/v2/requests?status=NOT_A_STATUS").header("Authorization", "Bearer " + AUDITOR).exchange().expectStatus().isBadRequest();
+    client.get().uri("/api/v2/requests?cursor=nonsense").header("Authorization", "Bearer " + AUDITOR).exchange().expectStatus().isBadRequest();
+    client.get().uri("/api/v2/requests?limit=0").header("Authorization", "Bearer " + AUDITOR).exchange().expectStatus().isBadRequest();
   }
 }

@@ -103,6 +103,9 @@ governance:
   # audit trail are Governance tables and are not affected by either.
   retention:
     evidence: ${GOVERNANCE_EVIDENCE_RETENTION:}
+    # Handled inbox rows, published commands and finished work of requests that ended that long ago. Empty: kept for
+    # ever. Must be longer than the retention of the response topic (the inbox is what recognises a redelivered event).
+    messaging: ${GOVERNANCE_MESSAGING_RETENTION:}
     sweep-interval: 1h
     batch-size: 500
   # Durable work queue (admission of API v2 submissions today). The sweep is what guarantees pick-up after a crash;

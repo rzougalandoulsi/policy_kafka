@@ -61,13 +61,13 @@ public class InboundEventWork {
         });
         if (decision.type() == DecisionType.ERROR) {
           metrics.recordInbox(event.getEventType().name(), "RETRY");
-          throw new RetryableWorkException("POLICY_EVALUATION_UNAVAILABLE", decision.errorMessage());
+          throw com.itland.governance.application.evaluation.EvaluationErrors.workFailure(decision);
         }
       }
 
       @Override
-      void giveUp(ManifestEvent event, String error) {
-        handler.onExhausted(event, error);
+      void giveUp(ManifestEvent event, String code, String error) {
+        handler.onExhausted(event, code, error);
       }
     };
   }
@@ -81,7 +81,7 @@ public class InboundEventWork {
       }
 
       @Override
-      void giveUp(ManifestEvent event, String error) {}
+      void giveUp(ManifestEvent event, String code, String error) {}
     };
   }
 
@@ -101,7 +101,7 @@ public class InboundEventWork {
 
     abstract void process(InboxRepository.InboxEntry entry, ManifestEvent event);
 
-    abstract void giveUp(ManifestEvent event, String error);
+    abstract void giveUp(ManifestEvent event, String code, String error);
 
     @Override
     public WorkItem.Type type() {
@@ -123,16 +123,18 @@ public class InboundEventWork {
     }
 
     @Override
-    public void exhausted(WorkItem item, String error) {
+    public void exhausted(WorkItem item, String code, String error) {
+      // A size limit is not a poison message: the reason is the evaluation error itself.
+      String reason = com.itland.governance.application.evaluation.EvaluationErrors.permanent(code) ? code : "HANDLER_EXHAUSTED";
       inbox.find(String.valueOf(item.subject().get("eventId"))).ifPresent(entry -> {
         ManifestEvent event = AvroJson.decode(entry.recordType(), entry.payloadJson());
         blocking.transactionalVoid(() -> {
           inbox.markQuarantined(entry.eventId(), error, clock.instant());
           deadLetters.record(entry.topic(), entry.partition(), entry.offset(), event.getTeamId(), entry.eventId(), event.getRequestId(),
-              "HANDLER_EXHAUSTED", error, null, clock.instant());
-          giveUp(event, error);
+              reason, error, null, clock.instant());
+          giveUp(event, code, error);
         });
-        metrics.recordDeadLetter("HANDLER_EXHAUSTED");
+        metrics.recordDeadLetter(reason);
         metrics.recordInbox(event.getEventType().name(), "QUARANTINED");
       });
     }

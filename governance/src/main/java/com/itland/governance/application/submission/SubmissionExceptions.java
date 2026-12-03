@@ -61,4 +61,17 @@ public final class SubmissionExceptions {
     }
     public GovernanceDecision decision() { return decision; }
   }
+
+  /** The evaluation went past a size limit: the request ended as FAILED and another attempt would end the same way. */
+  public static class EvaluationRefusedException extends RuntimeException {
+    private final GovernanceDecision decision;
+    private final String code;
+    public EvaluationRefusedException(GovernanceDecision decision, String code) {
+      super(decision.errorMessage());
+      this.decision = decision;
+      this.code = code;
+    }
+    public GovernanceDecision decision() { return decision; }
+    public String code() { return code; }
+  }
 }

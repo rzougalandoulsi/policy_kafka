@@ -65,7 +65,7 @@ public class ApprovalRevalidationWork implements WorkHandler {
     try (Mdc ignored = Mdc.of(approval.requestId(), approval.planId(), approval.id(), approval.processInstanceId())) {
       GovernanceDecision decision = approval.stage() == GovernanceStage.REQUEST ? manifest(approval, actor) : plan(approval, actor);
       if (decision != null && decision.type() == DecisionType.ERROR) {
-        throw new RetryableWorkException("POLICY_EVALUATION_UNAVAILABLE", decision.errorMessage());
+        throw com.itland.governance.application.evaluation.EvaluationErrors.workFailure(decision);
       }
     } catch (ManifestEventHandler.RetryableException e) {
       throw new RetryableWorkException("CONCURRENT_CHANGE", e.getMessage());
@@ -94,12 +94,12 @@ public class ApprovalRevalidationWork implements WorkHandler {
   }
 
   @Override
-  public void exhausted(WorkItem item, String error) {
+  public void exhausted(WorkItem item, String code, String error) {
     approvals.findById(String.valueOf(item.subject().get("approvalCaseId"))).ifPresent(approval -> {
       if (approval.stage() == GovernanceStage.REQUEST) {
-        submission.revalidationExhausted(approval.requestId(), approval.id(), error);
+        submission.revalidationExhausted(approval.requestId(), approval.id(), code, error);
       } else {
-        blocking.transactionalVoid(() -> plans.revalidationExhausted(approval, error));
+        blocking.transactionalVoid(() -> plans.revalidationExhausted(approval, code, error));
       }
     });
   }

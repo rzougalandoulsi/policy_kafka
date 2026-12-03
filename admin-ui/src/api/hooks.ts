@@ -1,4 +1,10 @@
-import { useMutation, useQuery, useQueryClient, type UseQueryOptions } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type UseQueryOptions,
+} from '@tanstack/react-query';
 import {
   approvalsApi,
   requestsApi,
@@ -30,6 +36,7 @@ import type {
   QuotaDefinition,
   QuotaOverrideBody,
   ReleaseRecord,
+  RequestListQuery,
   RequestView,
   ResourceExemption,
   TeamGovernanceView,
@@ -81,6 +88,7 @@ export const queryKeys = {
   resourceExemption: (id: string) => ['resource-exemptions', 'one', id] as const,
   approvals: (q: ApprovalQuery) => ['approvals', q] as const,
   approval: (id: string) => ['approvals', 'one', id] as const,
+  requestList: (q: RequestListQuery) => ['request-list', q] as const,
   request: (id: string) => ['requests', id] as const,
   requestPlans: (id: string) => ['requests', id, 'plans'] as const,
   requestPlan: (id: string) => ['requests', id, 'plan'] as const,
@@ -235,7 +243,11 @@ export function useTeam(teamId: string, opts?: Opts<TeamConfiguration>) {
   return useQuery({ queryKey: queryKeys.team(teamId), queryFn: () => teamsApi.get(teamId), ...opts });
 }
 export function useTeamHistory(teamId: string, opts?: Opts<TeamConfigurationChange[]>) {
-  return useQuery({ queryKey: queryKeys.teamHistory(teamId), queryFn: () => teamsApi.history(teamId), ...opts });
+  return useQuery({
+    queryKey: queryKeys.teamHistory(teamId),
+    queryFn: () => teamsApi.history(teamId),
+    ...opts,
+  });
 }
 export function useTeamUsage(teamId: string, opts?: Opts<TeamUsage>) {
   return useQuery({ queryKey: queryKeys.teamUsage(teamId), queryFn: () => teamsApi.usage(teamId), ...opts });
@@ -270,10 +282,18 @@ export function useActiveRelease(opts?: Opts<ActiveRelease>) {
 
 // ---- team governance (version-checked). Mutations take the revision the page read and send it as If-Match.
 export function useTeamGovernance(teamId: string, opts?: Opts<TeamGovernanceView>) {
-  return useQuery({ queryKey: queryKeys.teamGovernance(teamId), queryFn: () => teamGovernanceApi.get(teamId), ...opts });
+  return useQuery({
+    queryKey: queryKeys.teamGovernance(teamId),
+    queryFn: () => teamGovernanceApi.get(teamId),
+    ...opts,
+  });
 }
 export function useQuotaDefinitions(opts?: Opts<QuotaDefinition[]>) {
-  return useQuery({ queryKey: queryKeys.quotaDefinitions, queryFn: teamGovernanceApi.quotaDefinitions, ...opts });
+  return useQuery({
+    queryKey: queryKeys.quotaDefinitions,
+    queryFn: teamGovernanceApi.quotaDefinitions,
+    ...opts,
+  });
 }
 function useTeamGovernanceMutation<V extends { revision: number }>(
   teamId: string,
@@ -304,8 +324,10 @@ export function useRevokePrefix(teamId: string) {
   );
 }
 export function usePutQuotaOverride(teamId: string) {
-  return useTeamGovernanceMutation(teamId, (v: { revision: number; metric: string; body: QuotaOverrideBody }) =>
-    teamGovernanceApi.putOverride(teamId, v.revision, v.metric, v.body),
+  return useTeamGovernanceMutation(
+    teamId,
+    (v: { revision: number; metric: string; body: QuotaOverrideBody }) =>
+      teamGovernanceApi.putOverride(teamId, v.revision, v.metric, v.body),
   );
 }
 export function useRevokeQuotaOverride(teamId: string) {
@@ -364,6 +386,15 @@ export function useDecideApproval(id: string) {
 }
 
 // ---- requests (API v2)
+/** Requests newest first, one page per cursor; `fetchNextPage` loads the following page. */
+export function useRequestList(q: RequestListQuery) {
+  return useInfiniteQuery({
+    queryKey: queryKeys.requestList(q),
+    queryFn: ({ pageParam }) => requestsApi.list(q, pageParam),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+  });
+}
 export function useRequest(id: string, opts?: Opts<RequestView>) {
   return useQuery({ queryKey: queryKeys.request(id), queryFn: () => requestsApi.get(id), ...opts });
 }
@@ -374,10 +405,18 @@ export function useRequestPlan(id: string, opts?: Opts<CurrentPlan>) {
   return useQuery({ queryKey: queryKeys.requestPlan(id), queryFn: () => requestsApi.plan(id), ...opts });
 }
 export function useRequestDecisions(id: string, opts?: Opts<GovernanceDecision[]>) {
-  return useQuery({ queryKey: queryKeys.requestDecisions(id), queryFn: () => requestsApi.decisions(id), ...opts });
+  return useQuery({
+    queryKey: queryKeys.requestDecisions(id),
+    queryFn: () => requestsApi.decisions(id),
+    ...opts,
+  });
 }
 export function useRequestFindings(id: string, q: FindingsQuery, opts?: Opts<FindingsPage>) {
-  return useQuery({ queryKey: queryKeys.requestFindings(id, q), queryFn: () => requestsApi.findings(id, q), ...opts });
+  return useQuery({
+    queryKey: queryKeys.requestFindings(id, q),
+    queryFn: () => requestsApi.findings(id, q),
+    ...opts,
+  });
 }
 export function useCancelRequest(id: string) {
   const qc = useQueryClient();

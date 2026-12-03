@@ -33,12 +33,12 @@ public class ManifestAdmissionWorkHandler implements WorkHandler {
     GovernanceDecision decision = submission.admit(item.requestId(), actor, roles);
     if (decision != null && decision.type() == DecisionType.ERROR) {
       // The ERROR decision is recorded; a technical failure is retried, never turned into a denial or an approval.
-      throw new RetryableWorkException("POLICY_EVALUATION_UNAVAILABLE", decision.errorMessage());
+      throw com.itland.governance.application.evaluation.EvaluationErrors.workFailure(decision);
     }
   }
 
   @Override
-  public void exhausted(WorkItem item, String error) {
-    submission.admissionExhausted(item.requestId(), error);
+  public void exhausted(WorkItem item, String code, String error) {
+    submission.admissionExhausted(item.requestId(), code, error);
   }
 }

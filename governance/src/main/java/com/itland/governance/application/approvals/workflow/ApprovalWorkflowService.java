@@ -188,13 +188,18 @@ public class ApprovalWorkflowService {
 
   // ---- reading ----
 
-  public Mono<List<ApprovalCase>> list(CallerContext caller, ApprovalStatus status, String teamId, int limit) {
+  /** A listed case with its votes, so the list shows the tally of each requirement. */
+  public record Listed(ApprovalCase approval, List<ApprovalAction> actions) {}
+
+  public Mono<List<Listed>> list(CallerContext caller, ApprovalStatus status, String teamId, int limit) {
     return blocking.call(() -> {
       boolean privileged = authorization.isApprover(caller) || authorization.isAuditor(caller);
       if (!privileged && (teamId == null || !caller.memberOf(teamId))) {
         throw new AccessDeniedException("Specify one of your teams with ?teamId= to list its approvals");
       }
-      return approvals.list(status, teamId, Math.min(Math.max(limit, 1), 500));
+      List<ApprovalCase> cases = approvals.list(status, teamId, Math.min(Math.max(limit, 1), 500));
+      Map<String, List<ApprovalAction>> votes = approvals.actionsByCase(cases.stream().map(ApprovalCase::id).toList());
+      return cases.stream().map(c -> new Listed(c, votes.getOrDefault(c.id(), List.of()))).toList();
     });
   }
 

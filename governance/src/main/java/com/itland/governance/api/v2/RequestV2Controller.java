@@ -5,6 +5,7 @@ import com.itland.governance.application.lifecycle.RequestCancellationService;
 import com.itland.governance.application.policy.NotFoundException;
 import com.itland.governance.application.tracking.RequestTrackingService;
 import com.itland.governance.domain.decision.GovernanceDecision;
+import com.itland.governance.domain.request.RequestProjection;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.security.core.Authentication;
@@ -17,6 +18,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Mono;
 
+import java.time.Instant;
 import java.util.List;
 
 @RestController
@@ -34,6 +36,48 @@ public class RequestV2Controller {
     this.tracking = tracking;
     this.cancellation = cancellation;
     this.callers = callers;
+  }
+
+  @GetMapping
+  @Operation(summary = "List requests, newest first",
+      description = "Administrators, auditors and approvers see every team; team members pass teamId of one of their teams. "
+          + "Filter with teamId, environment, repositoryId, status (the status shown by this API) or open (true: not ended, false: ended).")
+  public Mono<RequestV2Dtos.RequestPage> list(Authentication auth, @RequestParam(required = false) String teamId,
+                                              @RequestParam(required = false) String environment, @RequestParam(required = false) String repositoryId,
+                                              @RequestParam(required = false) String status, @RequestParam(required = false) Boolean open,
+                                              @RequestParam(required = false) String cursor, @RequestParam(defaultValue = "50") int limit) {
+    if (limit < 1 || limit > MAX_PAGE_SIZE) throw new IllegalArgumentException("limit must be between 1 and " + MAX_PAGE_SIZE);
+    RequestProjection.Status wanted = null;
+    if (status != null && !status.isBlank()) {
+      try {
+        wanted = RequestProjection.Status.valueOf(status);
+      } catch (IllegalArgumentException e) {
+        throw new IllegalArgumentException("status must be one of " + java.util.Arrays.toString(RequestProjection.Status.values()));
+      }
+    }
+    Instant beforeCreatedAt = null;
+    String beforeId = null;
+    if (cursor != null && !cursor.isBlank()) {
+      int cut = cursor.indexOf('_');
+      try {
+        beforeCreatedAt = Instant.parse(cursor.substring(0, Math.max(cut, 0)));
+        beforeId = cursor.substring(cut + 1);
+      } catch (RuntimeException e) {
+        throw new IllegalArgumentException("cursor is not one returned by this endpoint");
+      }
+    }
+    // One row more than asked tells whether another page exists.
+    return tracking.list(callers.of(auth), new RequestTrackingService.ListQuery(blankToNull(teamId), blankToNull(environment), blankToNull(repositoryId),
+        wanted, open, beforeCreatedAt, beforeId, limit + 1)).map(rows -> {
+      boolean more = rows.size() > limit;
+      List<RequestV2Dtos.RequestSummary> page = rows.stream().limit(limit).map(RequestV2Dtos.RequestSummary::of).toList();
+      String next = more ? page.get(page.size() - 1).createdAt() + "_" + page.get(page.size() - 1).requestId() : null;
+      return new RequestV2Dtos.RequestPage(page, next);
+    });
+  }
+
+  private static String blankToNull(String s) {
+    return s == null || s.isBlank() ? null : s;
   }
 
   @GetMapping("/{requestId}")

@@ -63,7 +63,9 @@ governance:
   # Extra Spring configuration rendered into the governance-config ConfigMap (application.yml overrides), e.g.
   # governance.workflow.approval-evidence-ttl (how long an approval stays usable for the evaluation that follows it),
   # governance.limits.* (manifest, OPA input and finding limits) or governance.retention.evidence (an ISO-8601 duration
-  # after which the content of a finished request's evidence is purged; unset keeps everything). See docs/runbook.md.
+  # after which the content of a finished request's evidence is purged; unset keeps everything)
+  # and governance.retention.messaging (same for handled inbox rows, published commands and finished work; must be
+  # longer than the retention of the response topic). See docs/runbook.md.
   config: {}
   # The embedded workflow engine (MyBatis caches, job executor) is included in these figures.
   resources:

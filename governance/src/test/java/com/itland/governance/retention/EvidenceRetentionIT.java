@@ -4,6 +4,10 @@ import com.itland.governance.application.approvals.workflow.ApprovalWorkflowServ
 import com.itland.governance.application.audit.AuditService;
 import com.itland.governance.application.evaluation.PolicyEvaluationService;
 import com.itland.governance.application.retention.EvidenceRetentionJob;
+import com.itland.governance.application.retention.MessagingRetentionJob;
+import com.itland.governance.infrastructure.persistence.InboxRepository;
+import com.itland.governance.infrastructure.persistence.MessagingRetentionRepository;
+import com.itland.governance.infrastructure.persistence.OutboxRepository;
 import com.itland.governance.configuration.Blocking;
 import com.itland.governance.domain.request.ManifestRequest;
 import com.itland.governance.domain.request.RequestArtifact;
@@ -77,6 +81,10 @@ class EvidenceRetentionIT {
   @Autowired Blocking blocking;
   @Autowired Clock clock;
   @Autowired JdbcClient jdbc;
+  @Autowired MessagingRetentionRepository messagingRepository;
+  @Autowired MessagingRetentionJob configuredMessaging;
+  @Autowired InboxRepository inbox;
+  @Autowired OutboxRepository outbox;
 
   WorkflowFixtures fx;
 
@@ -145,5 +153,53 @@ class EvidenceRetentionIT {
     jdbc.sql("UPDATE governance_work_item SET status = 'DONE' WHERE request_id = :r").param("r", withWorkRequest).update();
     assertThat(job(Duration.ofDays(30)).sweep()).isEqualTo(1);
     assertThat(row(withWork)).containsEntry("purged", true);
+  }
+
+  /** A request with one handled event, one open event, one published command, one pending command and one finished work item. */
+  String requestWithMessaging(String repository, Integer endedDaysAgo) {
+    ManifestRequest request = fx.newRequest(repository);
+    String id = request.id();
+    blocking.transactionalVoid(() -> {
+      inbox.insertIfAbsent("evt-done-" + id, "orchestrator", "response.manifest", 0, Math.abs(id.hashCode()) * 2L, "PLAN_PROPOSED", id, "x", "{}", "d", clock.instant());
+      inbox.markProcessed("evt-done-" + id, "OK", clock.instant());
+      inbox.insertIfAbsent("evt-open-" + id, "orchestrator", "response.manifest", 0, Math.abs(id.hashCode()) * 2L + 1, "PLAN_PROPOSED", id, "x", "{}", "d", clock.instant());
+      outbox.enqueue("out-done-" + id, "cmd-done-" + id, "requests.manifest", "team-a", "x", "{}", Map.of(), id, clock.instant());
+      outbox.markPublished("out-done-" + id, clock.instant());
+      outbox.enqueue("out-open-" + id, "cmd-open-" + id, "requests.manifest", "team-a", "x", "{}", Map.of(), id, clock.instant());
+      work.enqueue("messaging-it-" + id, id, WorkItem.Type.RECONCILE_EXEMPTIONS, Map.of(), clock.instant());
+      jdbc.sql("UPDATE governance_work_item SET status = 'DONE' WHERE request_id = :r").param("r", id).update();
+    });
+    if (endedDaysAgo != null) {
+      jdbc.sql("UPDATE governance_request SET status = 'COMPLETED', updated_at = now() - make_interval(days => :d) WHERE id = :id")
+          .param("d", endedDaysAgo).param("id", id).update();
+    }
+    return id;
+  }
+
+  long count(String table, String requestId) {
+    return jdbc.sql("SELECT count(*) FROM " + table + " WHERE request_id = :r").param("r", requestId).query(Long.class).single();
+  }
+
+  @Test
+  void handledMessagingRowsOfRequestsEndedLongAgoAreRemovedAndOpenRowsStay() {
+    String old = requestWithMessaging("repo-msg-old", 120);
+    String recent = requestWithMessaging("repo-msg-recent", 5);
+    String open = requestWithMessaging("repo-msg-open", null);
+
+    assertThat(configuredMessaging.sweep()).isEmpty(); // no duration configured: nothing is removed
+
+    Map<String, Integer> removed = new MessagingRetentionJob(messagingRepository, audit, metrics, blocking, clock, Duration.ofDays(90), 500).sweep();
+
+    assertThat(removed).containsEntry("kafka_inbox", 1).containsEntry("kafka_outbox", 1).containsEntry("governance_work_item", 1);
+    // The handled rows are gone; the event not yet handled and the command not yet published stay, whatever their age.
+    assertThat(count("kafka_inbox", old)).isEqualTo(1);
+    assertThat(count("kafka_outbox", old)).isEqualTo(1);
+    assertThat(count("governance_work_item", old)).isZero();
+    for (String untouched : new String[] {recent, open}) {
+      assertThat(count("kafka_inbox", untouched)).isEqualTo(2);
+      assertThat(count("kafka_outbox", untouched)).isEqualTo(2);
+      assertThat(count("governance_work_item", untouched)).isEqualTo(1);
+    }
+    assertThat(jdbc.sql("SELECT count(*) FROM audit_event WHERE action = 'MESSAGING_PURGED'").query(Long.class).single()).isEqualTo(1);
   }
 }

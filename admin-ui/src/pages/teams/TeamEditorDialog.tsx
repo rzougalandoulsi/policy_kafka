@@ -116,10 +116,11 @@ export function TeamEditorDialog({
           </Field>
 
           <fieldset className="flex flex-col gap-3 rounded-md border border-border p-3">
-            <legend className="px-1 text-sm font-medium">Quotas</legend>
+            <legend className="px-1 text-sm font-medium">Quotas (every environment)</legend>
             <p className="text-xs text-muted">
-              Upper bound on the team&apos;s projected usage (confirmed + reserved by in-flight plans + the change) per
-              environment, across every repository. Empty means unlimited.
+              Upper bound on the team&apos;s usage after the change, across every repository, applied in each environment.
+              Empty means the global definition applies. A limit for one environment is set under Governance on the team
+              page and takes precedence there.
             </p>
             <div className="grid gap-3 sm:grid-cols-2">
               {QUOTA_KEYS.map((k) => (

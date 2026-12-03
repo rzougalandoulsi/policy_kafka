@@ -27,6 +27,7 @@ step by step, Artifactory layout, re-runs), `deploy/helm/governance/README.md` (
 | `governance_work_pending`, `governance_work_oldest_age_seconds`, `governance_work_blocked` | durable work waiting, how long the oldest due item has waited (alert when it keeps growing), items that used up their attempts (alert on > 0) |
 | `governance_outbox_oldest_age_seconds` | age of the oldest command not yet published; alert when it keeps growing (Kafka unreachable or the relay stopped) |
 | `governance_artifacts_purged_total` | evidence contents removed by the retention sweep |
+| `governance_messaging_purged_total{table}` | handled inbox rows, published commands and finished work items removed by the messaging retention sweep |
 | `governance_decisions_total{stage,type}` | decision mix |
 | `governance_policy_revision_match` | 1 OK, 0 OPA runs a different revision than ACTIVE, -1 unknown |
 | `governance_outbox_pending` / `governance_outbox_failed` | Kafka publishing backlog / commands whose publication attempts are used up (`kafka_outbox.status = 'BLOCKED'`, alert on > 0) |
@@ -339,12 +340,17 @@ manifest, an OPA input or a finding list cut short would be decided on as if it 
 | Findings of the detection pass (`governance.limits.max-findings`, 5000) | the attempt fails with `FINDINGS_LIMIT_EXCEEDED` |
 | OPA answer (`spring.codec.max-in-memory-size`) | the attempt fails with `OPA_RESULT_TOO_LARGE` |
 
-A failed attempt is a technical error like any other: it is recorded (`policy_evaluation.error_code`), tried again by
-its work item, and after `governance.work.max-attempts` the request ends as `FAILED` with reason
-`POLICY_EVALUATION_UNAVAILABLE` and the plan is refused at the Orchestrator. It never becomes an authorization. Retrying
-cannot help a size error, so when `governance_limits_exceeded_total` moves, either the manifest is abnormal (ask the
-team to split the repository) or the limit is too low for a legitimate plan: raise it together with OPA's memory and
-`governance.opa.response-timeout`, after checking `governance_opa_input_size_bytes`.
+The same manifest or plan gives the same sizes on every attempt, so a size error is not retried: the attempt is
+recorded (`policy_evaluation.error_code`), the request ends at once as `FAILED` with the error code as its reason code
+(`EVALUATION_INPUT_TOO_LARGE`, `FINDINGS_LIMIT_EXCEEDED` or `OPA_RESULT_TOO_LARGE`), a plan under evaluation is refused
+at the Orchestrator and the team slot is freed. On `/api/v1` the submission is answered 422 with that code. It never
+becomes an authorization. Any other technical error (OPA unreachable, bundles not ready) is still retried up to
+`governance.work.max-attempts` and then ends as `FAILED` / `POLICY_EVALUATION_UNAVAILABLE`.
+
+When `governance_limits_exceeded_total` moves, either the manifest is abnormal (ask the team to split the repository)
+or the limit is too low for a legitimate plan: raise it together with OPA's memory and
+`governance.opa.response-timeout`, after checking `governance_opa_input_size_bytes`. The request must be submitted
+again afterwards. A plan event that ended this way is also listed in the dead letters with the error code as reason.
 
 ## Evidence retention
 Request evidence lives in `request_artifact` (submitted manifest, plans, OPA inputs and results, approval evidence,
@@ -361,7 +367,18 @@ example a blocked `RECONCILE_EXEMPTIONS`; resolve it first). A date once given i
 to requests that end afterwards; to shorten it for existing rows, update `retain_until` by hand. Decisions, findings,
 approval cases and votes, the authorization ledger and the audit trail are separate tables and are not purged. The
 engine's own approval history is cleaned by `flowable.history-cleaning-after` (365 days) and nothing in Governance reads
-it after a case is closed. The inbox and outbox identities are kept: an old replay must still be recognised.
+it after a case is closed.
+
+### Messaging rows
+The inbox, the outbox and the work queue keep every row by default. Setting `governance.retention.messaging`
+(`GOVERNANCE_MESSAGING_RETENTION`, for example `P90D`) removes, for requests that ended that long ago and have no work
+left: inbox rows already handled (`PROCESSED`, `IGNORED`), commands already `PUBLISHED` or `CANCELLED`, and work items
+`DONE`. Rows still open (an event not handled, a quarantined event, a pending or blocked command, work not done) are
+never removed, whatever their age. One audit event `MESSAGING_PURGED` is written per sweep that removed something.
+
+The inbox is what recognises a redelivered event, so the duration must be longer than the retention of
+`response.manifest`: past it Kafka cannot redeliver the event. An event replayed by hand after its row was removed
+is handled as new and ignored, because its request has ended.
 
 The duration is the organization's decision; there is no default on purpose.
 

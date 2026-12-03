@@ -57,6 +57,8 @@ describe('ApprovalsPage', () => {
     const rows = within(table).getAllByRole('row').slice(1);
     expect(rows).toHaveLength(1);
     expect(queries[0]).toContain('status=PENDING');
+    // Vote progress per requirement, as the API returns it.
+    expect(within(rows[0]).getByText(/1 of \d+ approvals?/)).toBeInTheDocument();
     expect(within(rows[0]).getByRole('link', { name: /^apc-/ })).toHaveAttribute(
       'href',
       `/approvals/${APPROVAL_ID}`,

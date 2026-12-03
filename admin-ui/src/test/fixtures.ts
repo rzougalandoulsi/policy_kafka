@@ -9,6 +9,7 @@ import type {
   QuotaDefinition,
   ReleaseRecord,
   RequestFinding,
+  RequestPage,
   RequestView,
   ResourceExemption,
   TeamGovernanceView,
@@ -744,9 +745,9 @@ export const approvalDetail: ApprovalDetail = {
   environment: 'production',
 };
 
-/** The list answer carries no tally (ApprovalController.list passes no actions). */
+/** The list answer carries the tally of each requirement, like the detail. */
 export const approvals: ApprovalCaseView[] = [
-  { ...approvalCase, requirements: requirements.map((r) => ({ ...r, approvals: 0, satisfied: false })) },
+  approvalCase,
   {
     ...approvalCase,
     id: 'apc-22222222-bbbb',
@@ -969,4 +970,42 @@ export const activeRelease: ActiveRelease = {
   },
   release: releaseRecords[0],
   runtime: diagnostics,
+};
+
+export const requestPage: RequestPage = {
+  requests: [
+    {
+      requestId: REQUEST_ID,
+      kind: 'MANIFEST_SUBMISSION',
+      status: 'PENDING_APPROVAL',
+      statusReasonCode: 'PLAN_APPROVAL_REQUIRED',
+      terminal: false,
+      mode: 'APPLY',
+      teamId: 'team-a',
+      repositoryId: 'repo-1',
+      environment: 'production',
+      submittedBy: 'dev-1',
+      createdAt: '2026-11-01T08:00:00Z',
+      updatedAt: '2026-11-01T08:05:00Z',
+      completedAt: null,
+      statusUrl: `/api/v2/requests/${REQUEST_ID}`,
+    },
+    {
+      requestId: 'req-reg-0001',
+      kind: 'TEAM_REGISTRATION',
+      status: 'VALIDATING_PLAN',
+      statusReasonCode: null,
+      terminal: false,
+      mode: 'APPLY',
+      teamId: 'team-b',
+      repositoryId: null,
+      environment: null,
+      submittedBy: 'admin-1',
+      createdAt: '2026-10-30T08:00:00Z',
+      updatedAt: '2026-10-30T08:00:00Z',
+      completedAt: null,
+      statusUrl: '/api/v2/requests/req-reg-0001',
+    },
+  ],
+  nextCursor: null,
 };

@@ -164,6 +164,14 @@ public class ApprovalRepository {
         .param("at", Jdbc.ts(a.createdAt())).update();
   }
 
+  /** Votes of several cases in one query, per case, in the order they were recorded. */
+  public java.util.Map<String, List<ApprovalAction>> actionsByCase(java.util.Collection<String> caseIds) {
+    if (caseIds.isEmpty()) return java.util.Map.of();
+    return jdbc.sql("SELECT * FROM approval_action WHERE approval_case_id IN (:ids) ORDER BY created_at, id").param("ids", caseIds)
+        .query(actionMapper).list().stream()
+        .collect(java.util.stream.Collectors.groupingBy(ApprovalAction::caseId, java.util.LinkedHashMap::new, java.util.stream.Collectors.toList()));
+  }
+
   public List<ApprovalAction> actions(String caseId) {
     return jdbc.sql("SELECT * FROM approval_action WHERE approval_case_id = :c ORDER BY created_at, id").param("c", caseId).query(actionMapper).list();
   }

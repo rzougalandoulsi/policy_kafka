@@ -78,7 +78,10 @@ public class TeamRegistrationService {
     List<PrefixSpec> prefixes = c.prefixes() == null ? List.of() : c.prefixes().stream()
         .map(p -> new PrefixSpec(blank(p.resourceType()) ? TeamGovernance.RESOURCE_ALL : p.resourceType(), blank(p.scopeKey()) ? TeamGovernance.SCOPE_GLOBAL : p.scopeKey(), p.prefix()))
         .distinct().toList();
-    prefixes.forEach(p -> TeamGovernanceService.validatePrefix(p.resourceType(), p.prefix()));
+    prefixes.forEach(p -> {
+      TeamGovernanceService.validatePrefixScope(p.scopeKey());
+      TeamGovernanceService.validatePrefix(p.resourceType(), p.prefix());
+    });
     Map<String, Long> quotas = new TreeMap<>(c.quotas() == null ? Map.of() : c.quotas());
     quotas.forEach((metric, limit) -> {
       if (!TeamGovernance.METRIC_KEYS.containsKey(metric)) throw new IllegalArgumentException("unknown quota metric '" + metric + "'; supported: " + TeamGovernance.METRIC_KEYS.keySet());

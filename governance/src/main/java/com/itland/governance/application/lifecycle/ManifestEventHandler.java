@@ -222,18 +222,18 @@ public class ManifestEventHandler {
   }
 
   /** Fail-closed fallback once retries are exhausted: make sure the Orchestrator drops the plan. */
-  public void onExhausted(ManifestEvent event, String error) {
+  public void onExhausted(ManifestEvent event, String code, String error) {
     requests.findById(event.getRequestId()).ifPresent(request -> {
       if (event.getPayload() instanceof PlanProposedPayload && !request.status().terminal()) {
         publisher.enqueueReject(request, event.getPlanId(), event.getPlanDigest(), null, "EVALUATION_ERROR", List.of());
         if (RequestLifecycle.canTransition(request.status(), RequestStatus.FAILED)) {
           // The plan was refused at the Orchestrator and nothing will evaluate it again: the request ends and the team is freed.
-          transition(request, RequestStatus.FAILED, "Policy evaluation unavailable: " + error, event.getEventId(), null, null, null);
-          requests.reasonCode(request.id(), "POLICY_EVALUATION_UNAVAILABLE");
+          transition(request, RequestStatus.FAILED, com.itland.governance.application.evaluation.EvaluationErrors.detail(code, error), event.getEventId(), null, null, null);
+          requests.reasonCode(request.id(), com.itland.governance.application.evaluation.EvaluationErrors.reasonCode(code));
           requestPlans.mark(event.getPlanId(), RequestPlan.Status.DISCARDED, clock.instant());
         }
         execution.release(request, "EVALUATION_EXHAUSTED");
-        audit.record("system", "STAGE2_EVALUATION_EXHAUSTED", "manifest_request", request.id(), request.id(), Map.of("error", error == null ? "" : error));
+        audit.record("system", "STAGE2_EVALUATION_EXHAUSTED", "manifest_request", request.id(), request.id(), Map.of("code", String.valueOf(code), "error", error == null ? "" : error));
       }
     });
   }
@@ -282,16 +282,16 @@ public class ManifestEventHandler {
   }
 
   /** The re-evaluation after an approval could not be obtained within the retry budget: the plan is dropped, the request fails. */
-  public void revalidationExhausted(com.itland.governance.domain.approval.ApprovalCase approval, String error) {
+  public void revalidationExhausted(com.itland.governance.domain.approval.ApprovalCase approval, String code, String error) {
     ManifestRequest request = requests.findById(approval.requestId()).orElseThrow();
     if (request.status() != RequestStatus.PENDING_APPROVAL_STAGE2 || !approval.planId().equals(request.planId())) return;
-    transition(request, RequestStatus.FAILED, "Policy evaluation unavailable after approval: " + error, null, null, null, null);
-    requests.reasonCode(request.id(), "POLICY_EVALUATION_UNAVAILABLE");
+    transition(request, RequestStatus.FAILED, com.itland.governance.application.evaluation.EvaluationErrors.detail(code, error), null, null, null, null);
+    requests.reasonCode(request.id(), com.itland.governance.application.evaluation.EvaluationErrors.reasonCode(code));
     publisher.enqueueReject(request, approval.planId(), approval.planDigest(), null, "EVALUATION_ERROR", List.of());
     requestPlans.mark(approval.planId(), RequestPlan.Status.DISCARDED, clock.instant());
     execution.release(request, "REVALIDATION_EXHAUSTED");
     audit.record("system", "APPROVAL_REVALIDATION_EXHAUSTED", "manifest_request", request.id(), request.id(),
-        Map.of("approvalId", approval.id(), "error", error == null ? "" : error));
+        Map.of("approvalId", approval.id(), "code", String.valueOf(code), "error", error == null ? "" : error));
   }
 
   /**

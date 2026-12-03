@@ -46,6 +46,7 @@ Every error response carries the same body:
 | 400 | `BAD_REQUEST` | Bean validation failure, unreadable body, bad query parameter, or an `IllegalArgumentException` from a service. | `errors` lists field messages. |
 | 413 | `MANIFEST_TOO_LARGE` | The manifest is larger than `governance.limits.max-manifest-size`. It is refused whole and nothing is stored. | `size`, `limit` (bytes) |
 | 413 | `PAYLOAD_TOO_LARGE` | The request body is larger than the server accepts. | |
+| 422 | `EVALUATION_INPUT_TOO_LARGE`, `FINDINGS_LIMIT_EXCEEDED`, `OPA_RESULT_TOO_LARGE` | `/api/v1` submission only: the evaluation went past a size limit. The request is stored and ended as `FAILED`; sending it again gives the same result. On `/api/v2` the same code is the request's `statusReasonCode`. | `requestId`, `decisionId` |
 | 403 | `FORBIDDEN` | Caller lacks the role, team membership or environment access. | |
 | 404 | `NOT_FOUND` | Unknown request, approval, exception, version, or no plan yet. | |
 | 409 | `IDEMPOTENCY_CONFLICT` | Same `Idempotency-Key` reused with a different manifest. | `requestId` of the original. |
@@ -121,6 +122,22 @@ as provenance only.
 A `DRY_RUN` request goes through admission, planning and plan evaluation, then ends. It never opens an approval, never
 produces an execution command and reserves no quota; the plan is discarded at the Orchestrator. A later apply is a new
 request with its own key.
+
+### `GET /api/v2/requests`: list
+Requests newest first, without their manifest. Administrators, auditors and approvers see every team; anyone else must
+pass `teamId` with one of their teams (403 otherwise).
+
+| Query | Meaning |
+|---|---|
+| `teamId`, `environment`, `repositoryId` | exact match |
+| `status` | one status of this API (`PENDING_APPROVAL`, `FAILED`, ...); 400 for an unknown value |
+| `open` | `true`: requests not ended; `false`: ended. Ignored when `status` is given |
+| `limit` | 1 to 200, default 50 |
+| `cursor` | `nextCursor` of the previous page |
+
+Answer: `{ requests: [{ requestId, kind, status, statusReasonCode, terminal, mode, teamId, repositoryId, environment,
+submittedBy, createdAt, updatedAt, completedAt, statusUrl }], nextCursor }`. `kind` is `MANIFEST_SUBMISSION` or
+`TEAM_REGISTRATION`; `nextCursor` is null on the last page.
 
 ### `GET /api/v2/requests/{requestId}`: status
 
@@ -365,7 +382,7 @@ overrides. Changes send it back in `If-Match`: 412 `REVISION_MISMATCH` when the 
 | `POST /api/v1/admin/teams` | admin | `{ teamId, displayName, metadata, prefixes: [{resourceType, scopeKey, prefix}], quotas: {METRIC: limit}, policyParameters, reason }`, optional `Idempotency-Key` | 202 `{ requestId, replayed, team }` and `Location: /api/v2/requests/{id}`. The profile is `PENDING_REGISTRATION` until the Orchestrator confirms, then `ACTIVE`. The same body again: 200 with the same request (and the command is sent again while unconfirmed). Another body for the team: 409. |
 | `GET /api/v1/admin/teams/{teamId}/governance` | auditor | | `{ teamId, status, revision, policyParameters, prefixes, quotaOverrides, effectiveLimits, registrationRequestId, ... }`; 404 when the team has no profile |
 | `PATCH /api/v1/admin/teams/{teamId}/governance` | admin | `{ status?, policyParameters?, reason }`, `If-Match` required | the updated view. `status`: `ACTIVE`, `SUSPENDED`, `DISABLED`. `policyParameters` keys: `allowedRoles`, `environments`; any other key is refused. |
-| `POST /api/v1/admin/teams/{teamId}/prefixes` | admin | `{ prefix, resourceType?, scopeKey?, reason }`, `If-Match` optional | 201 `{ prefix, revision, overlapsWithOtherTeams }`. The prefix is a literal string; pattern characters are refused. Overlaps with other teams are reported, not refused. |
+| `POST /api/v1/admin/teams/{teamId}/prefixes` | admin | `{ prefix, resourceType?, scopeKey?, reason }`, `If-Match` optional | 201 `{ prefix, revision, overlapsWithOtherTeams }`. The prefix is a literal string; pattern characters are refused. `scopeKey` can only be `GLOBAL` (the default): a prefix applies in every environment, and another scope is refused with 400. Overlaps with other teams are reported, not refused. |
 | `DELETE /api/v1/admin/teams/{teamId}/prefixes/{prefixId}` | admin | `?reason=`, `If-Match` optional | the revoked prefix. Existing resources are not touched; later evaluations stop accepting the prefix. |
 | `GET /api/v1/admin/quotas` | auditor | | quota definitions: `metric`, `scopeKey`, `unit`, `defaultLimit`, `enabled`, `revision` |
 | `PUT /api/v1/admin/quotas/{metric}` | admin | `{ scopeKey?, defaultLimit, enabled, unit?, reason }`, `If-Match` with the definition revision when it exists | the definition |

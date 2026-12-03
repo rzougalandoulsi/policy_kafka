@@ -63,7 +63,10 @@ edited accordingly.
   decision still open. They are versioned, audited and part of the configuration recheck before authorization.
 - **Phase 7 hardening.** Size limits are explicit refusals or explicit technical errors, never truncation
   (`governance.limits.*`). Evidence retention is off unless a duration is configured (`governance.retention.evidence`);
-  the purge keeps digests and never touches unfinished requests. `team_configuration_history` is kept (the team
+  the purge keeps digests and never touches unfinished requests. Handled inbox rows, published commands and finished
+  work items have their own optional retention (`governance.retention.messaging`); decisions, findings, approval
+  cases, votes, status history and the audit trail are the record of what was decided and have none. A size error
+  ends the request at once with its own reason code instead of using the retry budget. `team_configuration_history` is kept (the team
   history endpoint serves it).
 - The OPA contract moves to major 3 (two documents, `evaluation/violations` and `evaluation/decision`); all six
   bundles move in one release (ADR 0007).

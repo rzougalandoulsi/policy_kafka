@@ -7,6 +7,8 @@ import com.itland.governance.configuration.Blocking;
 import com.itland.governance.domain.decision.GovernanceDecision;
 import com.itland.governance.domain.request.ManifestRequest;
 import com.itland.governance.domain.request.ProposedPlan;
+import com.itland.governance.domain.request.RequestProjection;
+import com.itland.governance.domain.request.RequestStatus;
 import com.itland.governance.infrastructure.persistence.DecisionRepository;
 import com.itland.governance.infrastructure.persistence.ManifestRequestRepository;
 import com.itland.governance.infrastructure.persistence.ProposedPlanRepository;
@@ -81,6 +83,38 @@ public class RequestTrackingService {
       authorized(caller, requestId);
       List<GovernanceDecision> all = decisions.findByRequest(requestId);
       return all.isEmpty() ? Optional.<GovernanceDecision>empty() : Optional.of(all.get(all.size() - 1));
+    });
+  }
+
+  public record ListQuery(String teamId, String environment, String repositoryId, RequestProjection.Status status, Boolean open,
+                          java.time.Instant beforeCreatedAt, String beforeId, int limit) {}
+
+  /**
+   * Requests, newest first. Administrators, auditors and approvers see every team; anyone else names one of their
+   * teams. {@code status} filters on the status the API shows; {@code open} on whether the request has ended.
+   */
+  public Mono<List<ManifestRequestRepository.Summary>> list(CallerContext caller, ListQuery q) {
+    return blocking.call(() -> {
+      boolean privileged = authorization.isAuditor(caller) || authorization.isApprover(caller);
+      if (!privileged && (q.teamId() == null || !caller.memberOf(q.teamId()))) {
+        throw new org.springframework.security.access.AccessDeniedException("Specify one of your teams with ?teamId= to list its requests");
+      }
+      java.util.Set<RequestStatus> statuses = null;
+      boolean errorsWithoutPlan = false;
+      boolean errorsWithPlan = false;
+      if (q.status() != null) {
+        statuses = RequestProjection.internalOf(q.status());
+        errorsWithoutPlan = q.status() == RequestProjection.Status.VALIDATING_MANIFEST;
+        errorsWithPlan = q.status() == RequestProjection.Status.VALIDATING_PLAN;
+      } else if (q.open() != null) {
+        statuses = java.util.EnumSet.noneOf(RequestStatus.class);
+        for (RequestStatus s : RequestStatus.values()) {
+          if (s != RequestStatus.EVALUATION_ERROR && s.terminal() != q.open()) statuses.add(s);
+        }
+        errorsWithoutPlan = errorsWithPlan = q.open();
+      }
+      return requests.list(q.teamId(), q.environment(), q.repositoryId(), statuses, errorsWithoutPlan, errorsWithPlan,
+          q.beforeCreatedAt(), q.beforeId(), q.limit());
     });
   }
 

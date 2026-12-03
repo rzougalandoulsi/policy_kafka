@@ -197,6 +197,9 @@ public class TeamGovernanceService {
     Profile profile = locked(teamId, expectedRevision);
     String type = resourceType == null || resourceType.isBlank() ? TeamGovernance.RESOURCE_ALL : resourceType;
     String scope = scopeKey == null || scopeKey.isBlank() ? TeamGovernance.SCOPE_GLOBAL : scopeKey;
+    // The policies read every active prefix as applying everywhere (OpaInputAssembler sends GLOBAL): a prefix stored
+    // under another scope would look restricted and not be.
+    validatePrefixScope(scope);
     validatePrefix(type, prefix);
     List<Prefix> active = repository.activePrefixes(teamId);
     if (active.stream().anyMatch(p -> p.resourceType().equals(type) && p.scopeKey().equals(scope) && p.prefix().equals(prefix))) {
@@ -223,6 +226,10 @@ public class TeamGovernanceService {
     audit.record(actor, "TEAM_PREFIX_REVOKED", "team_governance_config", teamId, Map.of("prefixId", prefixId, "prefix", prefix.prefix(),
         "resourceType", prefix.resourceType(), "scopeKey", prefix.scopeKey(), "revision", revision, "reason", reason == null ? "" : reason));
     return new PrefixChange(repository.findPrefix(teamId, prefixId).orElseThrow(), revision, List.of());
+  }
+
+  static void validatePrefixScope(String scopeKey) {
+    if (!TeamGovernance.SCOPE_GLOBAL.equals(scopeKey)) throw new IllegalArgumentException("scopeKey of a prefix must be GLOBAL");
   }
 
   static void validatePrefix(String resourceType, String prefix) {

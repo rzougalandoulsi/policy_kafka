@@ -114,9 +114,16 @@ public class ManifestSubmissionService {
           return evaluation.evaluate(GovernanceStage.REQUEST, start.request(), caller.roles(), null)
               .flatMap(decision -> blocking.inTransaction(() -> apply(start.request().id(), decision, caller.principalId())))
               // The ERROR decision and EVALUATION_ERROR state are committed above; only now fail the HTTP call (503).
-              .flatMap(outcome -> outcome.decision().type() == DecisionType.ERROR
-                  ? Mono.error(new SubmissionExceptions.EvaluationUnavailableException(outcome.decision()))
-                  : Mono.just(outcome));
+              .flatMap(outcome -> {
+                if (outcome.decision().type() != DecisionType.ERROR) return Mono.just(outcome);
+                String refused = com.itland.governance.application.evaluation.EvaluationErrors.permanentCode(outcome.decision());
+                if (refused == null) return Mono.<Outcome>error(new SubmissionExceptions.EvaluationUnavailableException(outcome.decision()));
+                // Past a size limit another attempt gives the same answer: the request ends now (422), nothing to retry.
+                return blocking.call(() -> {
+                  admissionExhausted(start.request().id(), refused, outcome.decision().errorMessage());
+                  return outcome;
+                }).flatMap(o -> Mono.<Outcome>error(new SubmissionExceptions.EvaluationRefusedException(o.decision(), refused)));
+              });
         });
   }
 
@@ -196,13 +203,13 @@ public class ManifestSubmissionService {
   }
 
   /** Admission could not be evaluated within the retry budget: the request ends as a technical failure, never as an approval. */
-  public void admissionExhausted(String requestId, String error) {
+  public void admissionExhausted(String requestId, String code, String error) {
     blocking.transactionalVoid(() -> {
       ManifestRequest request = requests.findById(requestId).orElseThrow();
       if (!RequestLifecycle.canTransition(request.status(), RequestStatus.FAILED)) return;
-      requests.transition(requestId, request.version(), request.status(), RequestStatus.FAILED, "Policy evaluation unavailable: " + error, null, null, null, null, clock.instant());
-      requests.reasonCode(requestId, "POLICY_EVALUATION_UNAVAILABLE");
-      audit.record("system", "ADMISSION_EVALUATION_EXHAUSTED", "manifest_request", requestId, requestId, Map.of("error", error == null ? "" : error));
+      requests.transition(requestId, request.version(), request.status(), RequestStatus.FAILED, com.itland.governance.application.evaluation.EvaluationErrors.detail(code, error), null, null, null, null, clock.instant());
+      requests.reasonCode(requestId, com.itland.governance.application.evaluation.EvaluationErrors.reasonCode(code));
+      audit.record("system", "ADMISSION_EVALUATION_EXHAUSTED", "manifest_request", requestId, requestId, Map.of("code", String.valueOf(code), "error", error == null ? "" : error));
     });
   }
 
@@ -297,14 +304,14 @@ public class ManifestSubmissionService {
   }
 
   /** The re-evaluation after an approval could not be obtained within the retry budget: a technical failure, never a release. */
-  public void revalidationExhausted(String requestId, String approvalId, String error) {
+  public void revalidationExhausted(String requestId, String approvalId, String code, String error) {
     blocking.transactionalVoid(() -> {
       ManifestRequest request = requests.findById(requestId).orElseThrow();
       if (request.status() != RequestStatus.PENDING_APPROVAL_STAGE1) return;
-      move(request, RequestStatus.FAILED, "Policy evaluation unavailable after approval: " + error, clock.instant());
-      requests.reasonCode(requestId, "POLICY_EVALUATION_UNAVAILABLE");
+      move(request, RequestStatus.FAILED, com.itland.governance.application.evaluation.EvaluationErrors.detail(code, error), clock.instant());
+      requests.reasonCode(requestId, com.itland.governance.application.evaluation.EvaluationErrors.reasonCode(code));
       audit.record("system", "APPROVAL_REVALIDATION_EXHAUSTED", "manifest_request", requestId, requestId,
-          Map.of("approvalId", approvalId, "error", error == null ? "" : error));
+          Map.of("approvalId", approvalId, "code", String.valueOf(code), "error", error == null ? "" : error));
     });
   }
 

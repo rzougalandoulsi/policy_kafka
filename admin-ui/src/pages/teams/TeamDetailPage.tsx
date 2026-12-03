@@ -110,7 +110,7 @@ export function TeamDetailPage() {
                   ),
                 },
                 {
-                  k: 'Quotas',
+                  k: 'Quotas (every environment)',
                   v: Object.keys(t.quotas ?? {}).length ? (
                     <span className="flex flex-wrap gap-1">
                       {Object.entries(t.quotas).map(([k, v]) => (
@@ -120,7 +120,7 @@ export function TeamDetailPage() {
                       ))}
                     </span>
                   ) : (
-                    'unlimited'
+                    'global definitions'
                   ),
                 },
                 { k: 'Allowed roles', v: t.allowedRoles.length ? t.allowedRoles.join(', ') : 'global rbac configuration' },

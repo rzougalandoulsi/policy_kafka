@@ -62,10 +62,10 @@ public class ApprovalController {
   }
 
   @GetMapping
-  @Operation(summary = "List approval cases", description = "Approvers/auditors see all; team members must pass teamId of one of their teams.")
+  @Operation(summary = "List approval cases with the tally of each requirement", description = "Approvers/auditors see all; team members must pass teamId of one of their teams.")
   public Mono<List<CaseView>> list(Authentication auth, @RequestParam(required = false) ApprovalStatus status,
                                    @RequestParam(required = false) String teamId, @RequestParam(defaultValue = "100") int limit) {
-    return approvals.list(callers.of(auth), status, teamId, limit).map(list -> list.stream().map(c -> view(c, List.of())).toList());
+    return approvals.list(callers.of(auth), status, teamId, limit).map(list -> list.stream().map(l -> view(l.approval(), l.actions())).toList());
   }
 
   @GetMapping("/{approvalId}")

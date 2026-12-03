@@ -287,6 +287,7 @@ export const handlers = [
   http.post('/api/v1/approvals/:id/decisions', () => HttpResponse.json(fx.approvalDetail)),
 
   // ---- requests (API v2)
+  http.get('/api/v2/requests', () => HttpResponse.json(fx.requestPage)),
   http.get('/api/v2/requests/:id', ({ params }) =>
     params.id === fx.REQUEST_ID
       ? HttpResponse.json(fx.requestView)

@@ -10,7 +10,7 @@ the only enforcement point. There is no UI-specific backend state.
 | Overview | `/` | active configuration/bundle/approval rule, `policy-bundles/diagnostics`, exceptions expiring soon, open dead letters, last audit entries |
 | Teams | `/teams`, `/teams/{teamId}` | `GET/PUT/DELETE /api/v1/admin/teams/{teamId}`, `/history`, `/usage`, `GET/PATCH /api/v1/admin/team-governance/{teamId}` and its `/prefixes`, `/quota-overrides`: authorised prefixes, allowed roles, source badge; usage per environment against the effective limit, with the time of the plan the figures come from; governance section (status, prefixes, quota overrides), every change sent with `If-Match` and a 412 answered by a reload |
 | Approvals | `/approvals`, `/approvals/{approvalId}` | `GET /api/v1/approvals`, `/{id}`, `POST /{id}/decisions` (with an `Idempotency-Key`): pending cases by default, requirements with their votes, approve or reject per requirement |
-| Requests | `/requests`, `/requests/{requestId}` | `GET /api/v2/requests/{id}`, its plan attempts and findings, `POST /{id}/cancel`. There is no listing endpoint: a request is opened by id or from a link (audit, approvals) |
+| Requests | `/requests`, `/requests/{requestId}` | `GET /api/v2/requests/{id}`, its plan attempts and findings, `POST /{id}/cancel`, `GET /api/v2/requests`: open requests newest first, filters on status, team, environment and repository, older pages on demand; a request can also be opened by id |
 | Shadow findings | `/shadow-findings` | `GET /api/v1/admin/shadow-findings` filtered by policy, team, environment; per-policy summary |
 | Scoped exceptions | `/exceptions`, `/exceptions/{id}` | `GET/POST/DELETE /api/v1/admin/exceptions`, `GET /api/v1/admin/policies` (catalogue), `GET /api/v1/admin/audit?targetType=policy_exception`; scope fields (constraint, resource type, repositories, stages, operations, valid from) and stored status |
 | Resource exemptions | `/resource-exemptions`, `/resource-exemptions/{id}` | `GET /api/v1/admin/resource-exemptions`, `POST /{id}/revoke` with `If-Match` and a reason |
@@ -21,7 +21,7 @@ the only enforcement point. There is no UI-specific backend state.
 | Audit and dead letters | `/audit` | `GET /api/v1/admin/audit`, `GET /api/v1/admin/dead-letters`, `POST /dead-letters/{id}/resolve` |
 
 Deliberately absent: editing Rego in the browser (bundles are built and tested by `policies/build.sh` and
-uploaded as artifacts), manifest submission, a list of requests (the API has none), and editing the global
+uploaded as artifacts), manifest submission, and editing the global
 quota definitions or the policy parameters of a team (API only).
 
 ## Roles

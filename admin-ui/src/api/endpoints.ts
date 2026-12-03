@@ -17,6 +17,8 @@ import type {
   QuotaDefinition,
   QuotaOverrideBody,
   ReleaseRecord,
+  RequestListQuery,
+  RequestPage,
   RequestView,
   ResourceExemption,
   TeamGovernanceView,
@@ -127,7 +129,8 @@ export const teamsApi = {
 };
 
 export const shadowApi = {
-  list: (q: ShadowFindingQuery = {}) => apiFetch<ShadowFinding[]>(`${ADMIN}/shadow-findings`, { query: { ...q } }),
+  list: (q: ShadowFindingQuery = {}) =>
+    apiFetch<ShadowFinding[]>(`${ADMIN}/shadow-findings`, { query: { ...q } }),
 };
 
 /**
@@ -135,7 +138,8 @@ export const shadowApi = {
  * read in If-Match; the API answers 412 REVISION_MISMATCH when the team changed in between.
  */
 export const teamGovernanceApi = {
-  get: (teamId: string) => apiFetch<TeamGovernanceView>(`${ADMIN}/teams/${encodeURIComponent(teamId)}/governance`),
+  get: (teamId: string) =>
+    apiFetch<TeamGovernanceView>(`${ADMIN}/teams/${encodeURIComponent(teamId)}/governance`),
   patch: (teamId: string, revision: number, body: PatchTeamGovernanceBody) =>
     apiFetch<TeamGovernanceView>(`${ADMIN}/teams/${encodeURIComponent(teamId)}/governance`, {
       method: 'PATCH',
@@ -155,11 +159,14 @@ export const teamGovernanceApi = {
     ),
   quotaDefinitions: () => apiFetch<QuotaDefinition[]>(`${ADMIN}/quotas`),
   putOverride: (teamId: string, revision: number, metric: string, body: QuotaOverrideBody) =>
-    apiFetch<OverrideChange>(`${ADMIN}/teams/${encodeURIComponent(teamId)}/quotas/${encodeURIComponent(metric)}`, {
-      method: 'PUT',
-      body,
-      headers: ifMatch(revision),
-    }),
+    apiFetch<OverrideChange>(
+      `${ADMIN}/teams/${encodeURIComponent(teamId)}/quotas/${encodeURIComponent(metric)}`,
+      {
+        method: 'PUT',
+        body,
+        headers: ifMatch(revision),
+      },
+    ),
   revokeOverride: (teamId: string, revision: number, metric: string, scopeKey: string, reason?: string) =>
     apiFetch<void>(`${ADMIN}/teams/${encodeURIComponent(teamId)}/quotas/${encodeURIComponent(metric)}`, {
       method: 'DELETE',
@@ -197,12 +204,18 @@ export const approvalsApi = {
 const REQUESTS = '/api/v2/requests';
 
 export const requestsApi = {
+  list: (q: RequestListQuery = {}, cursor?: string) =>
+    apiFetch<RequestPage>(REQUESTS, { query: { ...q, cursor } }),
   get: (id: string) => apiFetch<RequestView>(`${REQUESTS}/${encodeURIComponent(id)}`),
   plans: (id: string) => apiFetch<PlanAttempt[]>(`${REQUESTS}/${encodeURIComponent(id)}/plans`),
   plan: (id: string) => apiFetch<CurrentPlan>(`${REQUESTS}/${encodeURIComponent(id)}/plan`),
-  decisions: (id: string) => apiFetch<GovernanceDecision[]>(`${REQUESTS}/${encodeURIComponent(id)}/decisions`),
+  decisions: (id: string) =>
+    apiFetch<GovernanceDecision[]>(`${REQUESTS}/${encodeURIComponent(id)}/decisions`),
   findings: (id: string, q: FindingsQuery = {}) =>
     apiFetch<FindingsPage>(`${REQUESTS}/${encodeURIComponent(id)}/findings`, { query: { ...q } }),
   cancel: (id: string, reason?: string) =>
-    apiFetch<RequestView>(`${REQUESTS}/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: { reason } }),
+    apiFetch<RequestView>(`${REQUESTS}/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+      body: { reason },
+    }),
 };

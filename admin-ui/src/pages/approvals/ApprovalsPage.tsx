@@ -12,6 +12,7 @@ import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table';
 import { formatInstant, relative } from '@/lib/time';
 import { shortId } from '@/lib/utils';
 import { withParams } from '@/pages/shadow/ShadowFindingsPage';
+import { quorumText } from './votes';
 
 const ALL = 'all';
 
@@ -116,7 +117,11 @@ export function ApprovalsPage() {
                         {a.requirements.map((r) => (
                           <li key={r.requirementId}>
                             <span className="mono">{r.requirementId}</span>
-                            <span className="text-muted"> · quorum {r.quorum}</span>
+                            <span className={r.satisfied ? 'text-ok' : 'text-muted'}>
+                              {' · '}
+                              {quorumText(r)}
+                              {r.satisfied ? ' (satisfied)' : ''}
+                            </span>
                           </li>
                         ))}
                       </ul>

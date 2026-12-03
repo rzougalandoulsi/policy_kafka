@@ -20,11 +20,23 @@ public record RequestProjection(Status status, String reasonCode) {
   }
 
   public static RequestProjection of(ManifestRequest r) {
-    String stored = r.statusReasonCode();
-    return switch (r.status()) {
+    return of(r.status(), r.planId(), r.statusReasonCode());
+  }
+
+  /** Internal statuses shown as {@code target}. EVALUATION_ERROR is left out: it depends on whether a plan exists. */
+  public static java.util.Set<RequestStatus> internalOf(Status target) {
+    java.util.Set<RequestStatus> out = java.util.EnumSet.noneOf(RequestStatus.class);
+    for (RequestStatus s : RequestStatus.values()) {
+      if (s != RequestStatus.EVALUATION_ERROR && of(s, null, null).status() == target) out.add(s);
+    }
+    return out;
+  }
+
+  public static RequestProjection of(RequestStatus status, String planId, String stored) {
+    return switch (status) {
       case RECEIVED -> new RequestProjection(Status.RECEIVED, stored);
       // A failed evaluation is retried; it is a qualifier of the stage being validated, not a status of its own.
-      case EVALUATION_ERROR -> new RequestProjection(r.planId() == null ? Status.VALIDATING_MANIFEST : Status.VALIDATING_PLAN, or(stored, "POLICY_EVALUATION_RETRY"));
+      case EVALUATION_ERROR -> new RequestProjection(planId == null ? Status.VALIDATING_MANIFEST : Status.VALIDATING_PLAN, or(stored, "POLICY_EVALUATION_RETRY"));
       case STAGE1_DENIED -> new RequestProjection(Status.REJECTED, or(stored, "POLICY_DENIED_MANIFEST"));
       case PENDING_APPROVAL_STAGE1 -> new RequestProjection(Status.PENDING_APPROVAL, or(stored, "MANIFEST_APPROVAL_REQUIRED"));
       case SUBMITTED -> new RequestProjection(Status.WAITING_FOR_PLAN, stored);

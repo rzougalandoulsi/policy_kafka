@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { renderApp } from '@/test/render';
 import { server } from '@/test/server';
-import { AUDITOR_TOKEN, DEV_TOKEN, REQUEST_ID, requestView } from '@/test/fixtures';
+import { AUDITOR_TOKEN, DEV_TOKEN, REQUEST_ID, requestPage, requestView } from '@/test/fixtures';
 import { apiError, notFound } from '@/test/handlers';
 import { RequestLookupPage } from './RequestLookupPage';
 import { RequestDetailPage, requestStatusTone } from './RequestDetailPage';
@@ -19,6 +19,80 @@ describe('RequestLookupPage', () => {
     await user.type(screen.getByLabelText('Request id'), ` ${REQUEST_ID} `);
     await user.click(screen.getByRole('button', { name: 'Open request' }));
     expect(await screen.findByTestId('elsewhere')).toBeInTheDocument(); // navigated to /requests/<id>
+  });
+
+  it('lists open requests by default with status, reason code and a link to each', async () => {
+    const seen: URLSearchParams[] = [];
+    server.use(
+      http.get('/api/v2/requests', ({ request }) => {
+        seen.push(new URL(request.url).searchParams);
+        return HttpResponse.json(requestPage);
+      }),
+    );
+    renderApp(<RequestLookupPage />, { route: '/requests', path: '/requests' });
+    await screen.findByRole('table', { name: 'Requests' });
+    const rows = bodyRows('Requests');
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]).getByText('PENDING_APPROVAL')).toBeInTheDocument();
+    expect(within(rows[0]).getByText('PLAN_APPROVAL_REQUIRED')).toBeInTheDocument();
+    expect(within(rows[0]).getByRole('link')).toHaveAttribute('href', `/requests/${REQUEST_ID}`);
+    expect(within(rows[1]).getByText('team registration')).toBeInTheDocument();
+    expect(seen[0].get('open')).toBe('true');
+    expect(seen[0].get('status')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Load older requests' })).not.toBeInTheDocument();
+  });
+
+  it('sends the status, team and environment filters to the API', async () => {
+    const user = userEvent.setup();
+    const seen: URLSearchParams[] = [];
+    server.use(
+      http.get('/api/v2/requests', ({ request }) => {
+        seen.push(new URL(request.url).searchParams);
+        return HttpResponse.json(requestPage);
+      }),
+    );
+    renderApp(<RequestLookupPage />, { route: '/requests', path: '/requests' });
+    await screen.findByRole('table', { name: 'Requests' });
+
+    await user.selectOptions(screen.getByLabelText('Status'), 'FAILED');
+    await waitFor(() => expect(seen.at(-1)?.get('status')).toBe('FAILED'));
+    expect(seen.at(-1)?.get('open')).toBeNull();
+
+    await user.selectOptions(screen.getByLabelText('Status'), 'ended');
+    await waitFor(() => expect(seen.at(-1)?.get('open')).toBe('false'));
+
+    await user.type(screen.getByLabelText('Team'), 'team-a');
+    await user.type(screen.getByLabelText('Environment'), 'production');
+    await user.tab();
+    await waitFor(() => expect(seen.at(-1)?.get('environment')).toBe('production'));
+    expect(seen.at(-1)?.get('teamId')).toBe('team-a');
+  });
+
+  it('loads the next page with the cursor the API returned', async () => {
+    const user = userEvent.setup();
+    const cursors: (string | null)[] = [];
+    server.use(
+      http.get('/api/v2/requests', ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get('cursor');
+        cursors.push(cursor);
+        return HttpResponse.json(
+          cursor
+            ? { requests: [requestPage.requests[1]], nextCursor: null }
+            : { requests: [requestPage.requests[0]], nextCursor: '2026-11-01T08:00:00Z_req-1' },
+        );
+      }),
+    );
+    renderApp(<RequestLookupPage />, { route: '/requests', path: '/requests' });
+    await user.click(await screen.findByRole('button', { name: 'Load older requests' }));
+    await waitFor(() => expect(bodyRows('Requests')).toHaveLength(2));
+    expect(cursors).toEqual([null, '2026-11-01T08:00:00Z_req-1']);
+    expect(screen.queryByRole('button', { name: 'Load older requests' })).not.toBeInTheDocument();
+  });
+
+  it('says so when nothing is open', async () => {
+    server.use(http.get('/api/v2/requests', () => HttpResponse.json({ requests: [], nextCursor: null })));
+    renderApp(<RequestLookupPage />, { route: '/requests', path: '/requests' });
+    expect(await screen.findByText('No open requests')).toBeInTheDocument();
   });
 });
 

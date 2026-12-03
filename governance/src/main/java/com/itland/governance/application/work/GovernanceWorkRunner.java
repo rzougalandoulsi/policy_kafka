@@ -92,13 +92,14 @@ public class GovernanceWorkRunner {
       handler.handle(item);
       blocking.transactionalVoid(() -> work.done(item.id(), clock.instant()));
     } catch (RuntimeException e) {
-      String code = e instanceof WorkHandler.RetryableWorkException r ? r.code() : "UNEXPECTED";
+      boolean permanent = e instanceof WorkHandler.PermanentWorkException;
+      String code = e instanceof WorkHandler.RetryableWorkException r ? r.code() : e instanceof WorkHandler.PermanentWorkException p ? p.code() : "UNEXPECTED";
       String message = e.getMessage() == null ? e.toString() : e.getMessage();
       Instant now = clock.instant();
-      if (item.attemptCount() >= maxAttempts) {
-        log.error("Work {} ({}) for request {} gave up after {} attempts: {}", item.id(), item.type(), item.requestId(), item.attemptCount(), message);
+      if (permanent || item.attemptCount() >= maxAttempts) {
+        log.error("Work {} ({}) for request {} gave up after {} attempts ({}): {}", item.id(), item.type(), item.requestId(), item.attemptCount(), code, message);
         try {
-          handler.exhausted(item, message);
+          handler.exhausted(item, code, message);
         } catch (RuntimeException inner) {
           log.error("Exhaustion handling of work {} failed", item.id(), inner);
         }

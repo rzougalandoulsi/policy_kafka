@@ -109,6 +109,39 @@ public class ManifestRequestRepository {
         .param("p", principalId).param("k", key).query(mapper).optional();
   }
 
+  /** A request without its manifest, for listings. */
+  public record Summary(String id, String kind, RequestStatus status, String planId, String statusReasonCode, String teamId, String repositoryId,
+                        String environment, String mode, String principalId, Instant createdAt, Instant updatedAt, Instant completedAt) {}
+
+  /**
+   * Requests, newest first. {@code statuses} null: any status. EVALUATION_ERROR rows are matched apart, by whether
+   * the request has a plan. The cursor is the creation time and id of the last row of the previous page.
+   */
+  public List<Summary> list(String teamId, String environment, String repositoryId, java.util.Collection<RequestStatus> statuses,
+                            boolean errorsWithoutPlan, boolean errorsWithPlan, Instant beforeCreatedAt, String beforeId, int limit) {
+    List<String> names = statuses == null || statuses.isEmpty() ? List.of("-") : statuses.stream().map(Enum::name).toList();
+    return jdbc.sql("""
+        SELECT id, request_kind, status, plan_id, status_reason_code, team_id, repository_id, environment, mode, principal_id,
+               created_at, updated_at, completed_at
+        FROM governance_request
+        WHERE (cast(:team as text) IS NULL OR team_id = :team)
+          AND (cast(:env as text) IS NULL OR environment = :env)
+          AND (cast(:repo as text) IS NULL OR repository_id = :repo)
+          AND (cast(:any as boolean) OR status IN (:statuses)
+               OR (status = 'EVALUATION_ERROR' AND ((cast(:errNoPlan as boolean) AND plan_id IS NULL) OR (cast(:errPlan as boolean) AND plan_id IS NOT NULL))))
+          AND (cast(:before as timestamptz) IS NULL OR (created_at, id) < (cast(:before as timestamptz), :beforeId))
+        ORDER BY created_at DESC, id DESC LIMIT :limit
+        """)
+        .param("team", teamId).param("env", environment).param("repo", repositoryId).param("any", statuses == null).param("statuses", names)
+        .param("errNoPlan", errorsWithoutPlan).param("errPlan", errorsWithPlan)
+        .param("before", beforeCreatedAt == null ? null : Jdbc.ts(beforeCreatedAt)).param("beforeId", beforeId == null ? "" : beforeId).param("limit", limit)
+        .query((rs, i) -> new Summary(rs.getString("id"), rs.getString("request_kind"), RequestStatus.valueOf(rs.getString("status")),
+            rs.getString("plan_id"), rs.getString("status_reason_code"), rs.getString("team_id"), rs.getString("repository_id"),
+            rs.getString("environment"), rs.getString("mode"), rs.getString("principal_id"), Jdbc.instant(rs, "created_at"),
+            Jdbc.instant(rs, "updated_at"), Jdbc.instant(rs, "completed_at")))
+        .list();
+  }
+
   public List<ManifestRequest> findByStatus(RequestStatus status, int limit) {
     return jdbc.sql("SELECT * FROM governance_request WHERE status = :s ORDER BY updated_at LIMIT :l")
         .param("s", status.name()).param("l", limit).query(mapper).list();
