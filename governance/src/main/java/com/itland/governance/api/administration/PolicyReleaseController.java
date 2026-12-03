@@ -30,15 +30,32 @@ public class PolicyReleaseController {
   public record ActivateReleaseBody(@NotEmpty List<String> versionIds) {}
 
   private final PolicyBundleService service;
+  private final com.itland.governance.application.policy.PolicyReleaseRegistry registry;
   private final TeamAuthorization authorization;
   private final Callers callers;
   private final Blocking blocking;
 
-  public PolicyReleaseController(PolicyBundleService service, TeamAuthorization authorization, Callers callers, Blocking blocking) {
+  public PolicyReleaseController(PolicyBundleService service, TeamAuthorization authorization, Callers callers, Blocking blocking,
+                                 com.itland.governance.application.policy.PolicyReleaseRegistry registry) {
+    this.registry = registry;
     this.service = service;
     this.authorization = authorization;
     this.callers = callers;
     this.blocking = blocking;
+  }
+
+  @GetMapping
+  @Operation(summary = "Recorded policy releases, newest first (immutable release metadata)")
+  public Mono<List<com.itland.governance.infrastructure.persistence.PolicyReleaseRecordRepository.ReleaseRecord>> list(Authentication auth) {
+    authorization.requireAuditor(callers.of(auth));
+    return blocking.call(registry::list);
+  }
+
+  @GetMapping("/active")
+  @Operation(summary = "The release this deployment realm is expected to run, next to what OPA reports")
+  public Mono<com.itland.governance.application.policy.PolicyReleaseRegistry.Active> active(Authentication auth) {
+    authorization.requireAuditor(callers.of(auth));
+    return blocking.call(registry::active);
   }
 
   @GetMapping("/current")

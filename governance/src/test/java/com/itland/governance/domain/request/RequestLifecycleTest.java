@@ -81,4 +81,14 @@ class RequestLifecycleTest {
         java.time.Instant.EPOCH, java.time.Instant.EPOCH, null, RequestMode.APPLY, null, null, null);
     assertThat(RequestProjection.of(plan).status()).isEqualTo(RequestProjection.Status.VALIDATING_PLAN);
   }
+  @Test
+  void teamRegistrationHasItsOwnTransitions() {
+    assertThat(RequestLifecycle.canTransitionRegistration(RECEIVED, SUBMITTED)).isTrue();
+    assertThat(RequestLifecycle.canTransitionRegistration(SUBMITTED, COMPLETED)).isTrue();
+    assertThat(RequestLifecycle.canTransitionRegistration(SUBMITTED, FAILED)).isTrue();
+    assertThat(RequestLifecycle.canTransitionRegistration(COMPLETED, FAILED)).isFalse();
+    // A manifest request still cannot complete without an authorized plan.
+    assertThat(RequestLifecycle.canTransition(SUBMITTED, COMPLETED)).isFalse();
+  }
+
 }

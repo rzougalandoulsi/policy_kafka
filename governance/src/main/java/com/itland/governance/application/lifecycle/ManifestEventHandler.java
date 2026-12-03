@@ -57,8 +57,8 @@ public class ManifestEventHandler {
   private static final Duration EVALUATION_TIMEOUT = Duration.ofSeconds(30);
 
   public record Outcome(String code, boolean ignored) {
-    static Outcome ok(String code) { return new Outcome(code, false); }
-    static Outcome ignored(String code) { return new Outcome(code, true); }
+    public static Outcome ok(String code) { return new Outcome(code, false); }
+    public static Outcome ignored(String code) { return new Outcome(code, true); }
   }
 
   /** Transient failure: the inbox entry will be retried with backoff. */
@@ -81,13 +81,16 @@ public class ManifestEventHandler {
   private final Json json;
   private final com.itland.governance.application.usage.UsageProjector usageProjector;
   private final int maxPlanAttempts;
+  private final com.itland.governance.application.teams.TeamRegistrationService registrations;
 
   public ManifestEventHandler(ManifestRequestRepository requests, ProposedPlanRepository plans, DecisionRepository decisions,
                               PolicyEvaluationService evaluation, ApprovalWorkflowService approvals, ManifestCommandPublisher publisher,
                               QuotaReservationService reservations, RepositoryUsageRepository usage, AuditService audit, Clock clock,
                               RequestArtifactRepository artifacts, RequestPlanRepository requestPlans, Json json,
                               com.itland.governance.application.usage.UsageProjector usageProjector,
-                              com.itland.governance.configuration.GovernanceProperties properties) {
+                              com.itland.governance.configuration.GovernanceProperties properties,
+                              com.itland.governance.application.teams.TeamRegistrationService registrations) {
+    this.registrations = registrations;
     this.usageProjector = usageProjector;
     this.maxPlanAttempts = properties.workflow().maxPlanAttempts();
     this.requests = requests;
@@ -128,6 +131,7 @@ public class ManifestEventHandler {
         if (stale && replannable(request, event)) yield replan(request, event, p.getMessage());
         yield terminal(request, event, stale ? RequestStatus.STALE_PLAN : RequestStatus.REJECTED_BY_ORCHESTRATOR, p.getReasonCode() + ": " + p.getMessage());
       }
+      case TEAM_REGISTERED -> registrations.onRegistered(request, event);
       // Contract version 2 event types are not handled until Governance sends version 2 commands (plan Phase 6).
       default -> Outcome.ignored("UNSUPPORTED_EVENT_TYPE");
     };

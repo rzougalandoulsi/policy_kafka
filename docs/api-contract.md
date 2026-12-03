@@ -51,6 +51,9 @@ Every error response carries the same body:
 | 409 | `APPROVAL_CONFLICT` | Two verdicts raced on the same workflow step. Retry. `Retry-After: 1`. | |
 | 409 | `STATE_CONFLICT` | Illegal state transition, or the workflow task behind the approval is gone. | |
 | 409 | `TEAM_CONFIGURATION_EXTERNAL` | Team row is owned by an external registry and the write did not take ownership back. | |
+| 409 | `TEAM_NOT_ACTIVE` | Submission for a team whose governance profile is `PENDING_REGISTRATION`, `SUSPENDED` or `DISABLED`. | |
+| 412 | `REVISION_MISMATCH` | `If-Match` does not carry the current revision of the team or quota definition. The current one is in `ETag`. | |
+| 428 | `REVISION_REQUIRED` | A replacing change (profile edit, quota override, existing quota definition) was sent without `If-Match`. | |
 | 409 | `POLICY_SOURCE_IS_GIT` | Bundle upload, activate or rollback called in release mode. | |
 | 503 | `POLICY_EVALUATION_UNAVAILABLE` | Submission recorded but OPA could not evaluate it. Retry with the same key. `Retry-After: 10`. | `requestId`, `decisionId` |
 | 503 | `POLICY_ENGINE_UNAVAILABLE` | OPA unreachable on any other call (catalogue, approval revalidation). `Retry-After: 10`. | |
@@ -221,6 +224,12 @@ The upload body is limited by `GOVERNANCE_MAX_BODY` (8MB by default). The bundle
 |---|---|---|---|
 | `GET /api/v1/admin/policy-releases/current` | auditor | | [RevisionDiagnostics](#revisiondiagnostics) including `mode` and `source` |
 | `POST /api/v1/admin/policy-releases` | admin | `{ "versionIds": ["..."] }`, one uploaded version id per bundle, all six required | [PolicyRelease](#policyrelease) |
+| `GET /api/v1/admin/policy-releases` | auditor | | Recorded releases, newest first: `id`, `manifestDigest`, `bundleManifest` (`{bundle: {revision, root}}`), `inputContractVersion`, `outputContractVersion`, `source` (`local` or `release`), `createdAt`. Rows are immutable. |
+| `GET /api/v1/admin/policy-releases/active` | auditor | | `{ deploymentRealm, selection: {releaseId, revision, selectedAt, selectedBy}, release, runtime }`: the release this installation is expected to run, next to what OPA reports (`runtime` is RevisionDiagnostics). |
+
+The expected release (the mounted release manifest in release mode, the ACTIVE versions in local mode) is recorded once in
+`policy_release` and selected for the deployment realm (`governance.opa.deployment-realm`, default `local`). The
+selection is an expectation; it installs nothing in OPA.
 
 ### Policy catalogue
 
@@ -291,6 +300,34 @@ PUT body:
 ```
 
 `source` is `governance` or `external`. `environments` is free-form per environment.
+
+These endpoints are the earlier shape of the configuration and replace the whole of it in one call, without a version
+check. They read and write the same data as the endpoints below (prefixes for every resource type, quota overrides for
+`EACH_ENVIRONMENT`). New clients use the endpoints below.
+
+### Team governance (profile, prefixes, quotas)
+
+The team revision is returned as `ETag` (`"7"`) and moves with every change to the profile, its prefixes or its quota
+overrides. Changes send it back in `If-Match`: 412 `REVISION_MISMATCH` when the team changed in between, 428
+`REVISION_REQUIRED` when a replacing change comes without it. Every change is audited (`team_governance_config`).
+
+| Method and path | Role | Body | Returns |
+|---|---|---|---|
+| `POST /api/v1/admin/teams` | admin | `{ teamId, displayName, metadata, prefixes: [{resourceType, scopeKey, prefix}], quotas: {METRIC: limit}, policyParameters, reason }`, optional `Idempotency-Key` | 202 `{ requestId, replayed, team }` and `Location: /api/v2/requests/{id}`. The profile is `PENDING_REGISTRATION` until the Orchestrator confirms, then `ACTIVE`. The same body again: 200 with the same request (and the command is sent again while unconfirmed). Another body for the team: 409. |
+| `GET /api/v1/admin/teams/{teamId}/governance` | auditor | | `{ teamId, status, revision, policyParameters, prefixes, quotaOverrides, effectiveLimits, registrationRequestId, ... }`; 404 when the team has no profile |
+| `PATCH /api/v1/admin/teams/{teamId}/governance` | admin | `{ status?, policyParameters?, reason }`, `If-Match` required | the updated view. `status`: `ACTIVE`, `SUSPENDED`, `DISABLED`. `policyParameters` keys: `allowedRoles`, `environments`; any other key is refused. |
+| `POST /api/v1/admin/teams/{teamId}/prefixes` | admin | `{ prefix, resourceType?, scopeKey?, reason }`, `If-Match` optional | 201 `{ prefix, revision, overlapsWithOtherTeams }`. The prefix is a literal string; pattern characters are refused. Overlaps with other teams are reported, not refused. |
+| `DELETE /api/v1/admin/teams/{teamId}/prefixes/{prefixId}` | admin | `?reason=`, `If-Match` optional | the revoked prefix. Existing resources are not touched; later evaluations stop accepting the prefix. |
+| `GET /api/v1/admin/quotas` | auditor | | quota definitions: `metric`, `scopeKey`, `unit`, `defaultLimit`, `enabled`, `revision` |
+| `PUT /api/v1/admin/quotas/{metric}` | admin | `{ scopeKey?, defaultLimit, enabled, unit?, reason }`, `If-Match` with the definition revision when it exists | the definition |
+| `PUT /api/v1/admin/teams/{teamId}/quotas/{metric}` | admin | `{ scopeKey?, limit, expiresAt?, reason }`, `If-Match` required | `{ override, revision }`. Replaces the team's allocation; it is not added to the default. |
+| `DELETE /api/v1/admin/teams/{teamId}/quotas/{metric}` | admin | `?scopeKey=&reason=`, `If-Match` required | 204 |
+
+Metrics: `TOPICS`, `TOPIC_PARTITIONS`, `SCHEMAS`, `IDENTITY_POOLS`, `SERVICE_ACCOUNTS`, `CONNECTORS`, `RBAC_BINDINGS`,
+`FLINK_STATEMENTS`. Scopes: `EACH_ENVIRONMENT` (the limit applies to each environment separately, the default) or
+`ENV:<environment>`. The limit that applies to a team in an environment is, in this order: its unexpired override for
+that environment, its override for every environment, the enabled definition for that environment, the enabled
+definition for every environment; otherwise the metric has no limit. Definitions start disabled.
 
 ## Administration: audit, dead letters and shadow findings
 

@@ -64,10 +64,14 @@ public class ManifestSubmissionService {
 
   private static final java.time.Duration ADMISSION_TIMEOUT = java.time.Duration.ofSeconds(30);
 
+  private final com.itland.governance.application.teams.TeamGovernanceService teams;
+
   public ManifestSubmissionService(ManifestRequestRepository requests, DecisionRepository decisions, PolicyEvaluationService evaluation,
                                    ApprovalWorkflowService approvals, ManifestCommandPublisher publisher, TeamAuthorization authorization,
                                    AuditService audit, Blocking blocking, Clock clock,
-                                   RequestArtifactRepository artifacts, WorkItemRepository work, Json json) {
+                                   RequestArtifactRepository artifacts, WorkItemRepository work, Json json,
+                                   com.itland.governance.application.teams.TeamGovernanceService teams) {
+    this.teams = teams;
     this.requests = requests;
     this.decisions = decisions;
     this.evaluation = evaluation;
@@ -133,6 +137,8 @@ public class ManifestSubmissionService {
     String digest = ManifestRequestRepository.requestDigest(created);
     Optional<ManifestRequest> existing = requests.findByIdempotency(caller.principalId(), key);
     if (existing.isEmpty()) {
+      // A suspended, disabled or not yet registered team gets no new request; a replay of an earlier one is still answered.
+      teams.requireAcceptsRequests(manifest.teamId());
       try {
         requests.insert(created);
       } catch (DuplicateKeyException race) {

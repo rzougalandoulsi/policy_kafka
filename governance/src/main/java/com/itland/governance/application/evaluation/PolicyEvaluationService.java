@@ -82,7 +82,7 @@ public class PolicyEvaluationService {
           Instant now = clock.instant();
           PolicySnapshot snapshot = configurations.activeSnapshot();
           List<PolicyException> excs = exceptions.resolve(request.principalId(), request.teamId(), request.environment(), now);
-          TeamConfiguration team = teams.effective(request.teamId(), snapshot.configuration());
+          TeamConfiguration team = teams.effective(request.teamId(), snapshot.configuration(), request.environment());
           UsageSnapshot projected = usage.project(request, stage, plan, now);
           return new Prepared(snapshot, excs, team, projected, now);
         })

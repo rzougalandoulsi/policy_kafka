@@ -64,6 +64,8 @@ governance:
     # release: the mounted release manifest pins the set; OPA pulls from Artifactory (the openshift profile forces it).
     mode: ${GOVERNANCE_POLICY_MODE:local}
     release-file: ${GOVERNANCE_POLICY_RELEASE_FILE:}
+    # Name of this installation in policy_release_selection (which release it is expected to run).
+    deployment-realm: ${GOVERNANCE_POLICY_DEPLOYMENT_REALM:local}
   security:
     issuer-uri: ${OAUTH2_ISSUER_URI:http://localhost:8089/default}
     teams-claim: ${OAUTH2_TEAMS_CLAIM:teams}

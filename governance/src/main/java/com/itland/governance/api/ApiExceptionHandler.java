@@ -90,6 +90,21 @@ public class ApiExceptionHandler {
     return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiError.of("TEAM_CONFIGURATION_EXTERNAL", e.getMessage()));
   }
 
+  @ExceptionHandler(com.itland.governance.application.teams.TeamGovernanceService.RevisionMismatchException.class)
+  public ResponseEntity<ApiError> revisionMismatch(com.itland.governance.application.teams.TeamGovernanceService.RevisionMismatchException e) {
+    return ResponseEntity.status(HttpStatus.PRECONDITION_FAILED).eTag("\"" + e.current() + "\"").body(ApiError.of("REVISION_MISMATCH", e.getMessage()));
+  }
+
+  @ExceptionHandler(com.itland.governance.application.teams.TeamGovernanceService.RevisionRequiredException.class)
+  public ResponseEntity<ApiError> revisionRequired(com.itland.governance.application.teams.TeamGovernanceService.RevisionRequiredException e) {
+    return ResponseEntity.status(HttpStatus.PRECONDITION_REQUIRED).body(ApiError.of("REVISION_REQUIRED", e.getMessage()));
+  }
+
+  @ExceptionHandler(com.itland.governance.application.teams.TeamGovernanceService.TeamNotActiveException.class)
+  public ResponseEntity<ApiError> teamNotActive(com.itland.governance.application.teams.TeamGovernanceService.TeamNotActiveException e) {
+    return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiError.of("TEAM_NOT_ACTIVE", e.getMessage()));
+  }
+
   @ExceptionHandler(com.itland.governance.application.policy.PolicySourceIsGitException.class)
   public ResponseEntity<ApiError> policySourceIsGit(com.itland.governance.application.policy.PolicySourceIsGitException e) {
     return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiError.of("POLICY_SOURCE_IS_GIT", e.getMessage()));

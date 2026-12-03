@@ -2,6 +2,7 @@ package com.itland.governance.infrastructure.persistence;
 
 import com.itland.governance.configuration.Json;
 import com.itland.governance.domain.team.TeamConfiguration;
+import com.itland.governance.domain.team.TeamGovernance;
 import com.itland.governance.domain.team.TeamConfigurationChange;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -13,66 +14,104 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+/**
+ * The team configuration in the shape of input contract 2.0 (one list of prefixes, one quota map), assembled from the
+ * normalized tables: profile, active prefixes and the team's EACH_ENVIRONMENT quota overrides. Kept for the
+ * {@code PUT /api/v1/admin/teams/{teamId}} endpoint and the 2.0 policy input until both are retired.
+ */
 @Repository
 public class TeamConfigurationRepository {
 
-  private static final TypeReference<Map<String, Long>> QUOTAS = new TypeReference<>() {};
-
   private final JdbcClient jdbc;
+  private final TeamGovernanceRepository governance;
   private Json json; // not final: referenced from row-mapper field initializers
 
-  public TeamConfigurationRepository(JdbcClient jdbc, Json json) {
+  public TeamConfigurationRepository(JdbcClient jdbc, Json json, TeamGovernanceRepository governance) {
     this.jdbc = jdbc;
     this.json = json;
+    this.governance = governance;
   }
-
-  private final RowMapper<TeamConfiguration> mapper = (rs, i) -> new TeamConfiguration(
-      rs.getString("team_id"), rs.getLong("version"), json.readStrings(rs.getString("authorized_prefixes")),
-      json.read(rs.getString("quotas"), QUOTAS), json.readStrings(rs.getString("allowed_roles")), json.readMap(rs.getString("environments")),
-      rs.getString("source"), rs.getString("source_version"), Jdbc.instant(rs, "synced_at"), rs.getString("comment"), rs.getString("updated_by"),
-      Jdbc.instant(rs, "created_at"), Jdbc.instant(rs, "updated_at"));
 
   private final RowMapper<TeamConfigurationChange> changeMapper = (rs, i) -> new TeamConfigurationChange(
       rs.getLong("id"), rs.getString("team_id"), rs.getLong("version"), json.readMap(rs.getString("content")), rs.getString("action"),
       rs.getString("changed_by"), Jdbc.instant(rs, "changed_at"), rs.getString("comment"));
 
   public Optional<TeamConfiguration> findById(String teamId) {
-    return jdbc.sql("SELECT * FROM team_configuration WHERE team_id = :t").param("t", teamId).query(mapper).optional();
+    return governance.findProfile(teamId).map(this::view);
   }
 
   /**
    * Row lock serialising quota admission per team; must run inside a transaction. Empty when the team has no stored
-   * configuration (and therefore no quotas to protect).
+   * profile (and therefore no team allocation to protect).
    */
   public Optional<TeamConfiguration> lockById(String teamId) {
-    return jdbc.sql("SELECT * FROM team_configuration WHERE team_id = :t FOR UPDATE").param("t", teamId).query(mapper).optional();
+    return governance.lockProfile(teamId).map(this::view);
   }
 
   public List<TeamConfiguration> list() {
-    return jdbc.sql("SELECT * FROM team_configuration ORDER BY team_id").query(mapper).list();
+    return governance.listProfiles().stream().map(this::view).toList();
   }
 
-  /** Inserts or bumps the version; returns the stored row. */
+  @SuppressWarnings("unchecked")
+  private TeamConfiguration view(TeamGovernance.Profile p) {
+    Instant now = Instant.now();
+    List<String> prefixes = governance.activePrefixes(p.teamId()).stream().map(TeamGovernance.Prefix::prefix).distinct().toList();
+    Map<String, Long> quotas = new java.util.TreeMap<>();
+    for (TeamGovernance.QuotaOverride o : governance.activeOverrides(p.teamId())) {
+      String key = TeamGovernance.METRIC_KEYS.get(o.metric());
+      if (key != null && TeamGovernance.SCOPE_EACH_ENVIRONMENT.equals(o.scopeKey()) && o.effectiveAt(now)) quotas.put(key, o.limitValue());
+    }
+    Object roles = p.policyParameters().get("allowedRoles");
+    Object environments = p.policyParameters().get("environments");
+    return new TeamConfiguration(p.teamId(), p.revision(), prefixes, quotas,
+        roles instanceof List<?> l ? l.stream().map(String::valueOf).toList() : List.of(),
+        environments instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of(),
+        p.source(), p.sourceVersion(), p.syncedAt(), p.comment(), String.valueOf(p.updatedBy().get("id")), p.createdAt(), p.updatedAt());
+  }
+
+  /**
+   * Replaces the whole configuration of the team (legacy semantics): prefixes and EACH_ENVIRONMENT overrides that are
+   * not in {@code c} are revoked, missing ones are added, and the profile revision moves by one. Returns the stored view.
+   */
   public TeamConfiguration upsert(TeamConfiguration c, Instant now) {
-    jdbc.sql("""
-        INSERT INTO team_configuration (team_id, version, authorized_prefixes, quotas, allowed_roles, environments, source, source_version, synced_at,
-          comment, updated_by, created_at, updated_at)
-        VALUES (:t, 1, cast(:prefixes as jsonb), cast(:quotas as jsonb), cast(:roles as jsonb), cast(:envs as jsonb), :source, :sourceVersion, :synced,
-          :comment, :by, :now, :now)
-        ON CONFLICT (team_id) DO UPDATE SET version = team_configuration.version + 1,
-          authorized_prefixes = EXCLUDED.authorized_prefixes, quotas = EXCLUDED.quotas, allowed_roles = EXCLUDED.allowed_roles,
-          environments = EXCLUDED.environments, source = EXCLUDED.source, source_version = EXCLUDED.source_version, synced_at = EXCLUDED.synced_at,
-          comment = EXCLUDED.comment, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at
-        """)
-        .param("t", c.teamId()).param("prefixes", json.write(c.authorizedPrefixes())).param("quotas", json.write(c.quotas()))
-        .param("roles", json.write(c.allowedRoles())).param("envs", json.write(c.environments())).param("source", c.source())
-        .param("sourceVersion", c.sourceVersion()).param("synced", Jdbc.ts(c.syncedAt())).param("comment", c.comment())
-        .param("by", c.updatedBy()).param("now", Jdbc.ts(now)).update();
+    String actor = c.updatedBy();
+    Map<String, Object> parameters = new java.util.LinkedHashMap<>();
+    TeamGovernance.Profile existing = governance.lockProfile(c.teamId()).orElse(null);
+    if (existing != null) parameters.putAll(existing.policyParameters());
+    parameters.put("allowedRoles", c.allowedRoles());
+    parameters.put("environments", c.environments());
+    if (existing == null) {
+      governance.insertProfile(c.teamId(), TeamGovernance.Status.ACTIVE, parameters, null, c.source(), c.sourceVersion(), c.syncedAt(), c.comment(), actor, now);
+    } else {
+      governance.touchProfile(c.teamId(), null, parameters, c.comment(), actor, now);
+      governance.setOwnership(c.teamId(), c.source(), c.sourceVersion(), c.syncedAt());
+    }
+    List<TeamGovernance.Prefix> current = governance.activePrefixes(c.teamId());
+    for (TeamGovernance.Prefix p : current) {
+      if (!c.authorizedPrefixes().contains(p.prefix())) governance.revokePrefix(c.teamId(), p.id(), actor, now);
+    }
+    for (String prefix : c.authorizedPrefixes()) {
+      if (current.stream().noneMatch(p -> p.prefix().equals(prefix))) {
+        governance.insertPrefix(c.teamId(), TeamGovernance.RESOURCE_ALL, TeamGovernance.SCOPE_GLOBAL, prefix, actor, now);
+      }
+    }
+    for (Map.Entry<String, String> metric : TeamGovernance.METRIC_KEYS.entrySet()) {
+      Long wanted = c.quotas().get(metric.getValue());
+      TeamGovernance.QuotaOverride active = governance.activeOverrides(c.teamId()).stream()
+          .filter(o -> o.metric().equals(metric.getKey()) && TeamGovernance.SCOPE_EACH_ENVIRONMENT.equals(o.scopeKey())).findFirst().orElse(null);
+      if (active != null && (wanted == null || wanted != active.limitValue() || !active.effectiveAt(now))) {
+        governance.revokeOverride(c.teamId(), metric.getKey(), TeamGovernance.SCOPE_EACH_ENVIRONMENT, actor, now);
+        active = null;
+      }
+      if (wanted != null && active == null) {
+        governance.insertOverride(c.teamId(), metric.getKey(), TeamGovernance.SCOPE_EACH_ENVIRONMENT, wanted, null, c.comment(), actor, now);
+      }
+    }
     return findById(c.teamId()).orElseThrow();
   }
 
   public boolean delete(String teamId) {
-    return jdbc.sql("DELETE FROM team_configuration WHERE team_id = :t").param("t", teamId).update() == 1;
+    return governance.removeProfile(teamId);
   }
 
   public void recordChange(String teamId, long version, Map<String, Object> content, String action, String by, Instant at, String comment) {

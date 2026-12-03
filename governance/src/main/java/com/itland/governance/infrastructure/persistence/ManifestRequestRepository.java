@@ -11,6 +11,7 @@ import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 @Repository
@@ -48,6 +49,36 @@ public class ManifestRequestRepository {
         .param("status", r.status().name()).param("created", Jdbc.ts(r.createdAt()))
         .update();
     history(r.id(), null, r.status(), "created", null, r.createdAt());
+  }
+
+  /**
+   * A team registration request: no repository, no environment and an empty manifest; what is being registered is kept
+   * in {@code registration}. The idempotency rules of submissions apply (same key, other content: conflict).
+   */
+  public void insertRegistration(ManifestRequest r, String registrationJson, String requestDigest) {
+    jdbc.sql("""
+        INSERT INTO governance_request (id, principal_id, idempotency_key, team_id, repository_id, environment, manifest,
+          manifest_digest, status, version, created_at, updated_at, mode, request_kind, request_digest, idempotency_scope, registration)
+        VALUES (:id, :principal, :key, :team, :repo, :env, cast(:manifest as jsonb), :digest, :status, 0, :created, :created,
+          'APPLY', 'TEAM_REGISTRATION', :requestDigest, :scope, cast(:registration as jsonb))
+        """)
+        .param("requestDigest", requestDigest).param("scope", r.principalId() + "|TEAM_REGISTRATION|" + r.teamId())
+        .param("id", r.id()).param("principal", r.principalId()).param("key", r.idempotencyKey())
+        .param("team", r.teamId()).param("repo", r.repositoryId()).param("env", r.environment())
+        .param("manifest", json.write(r.manifest())).param("digest", r.manifestDigest())
+        .param("status", r.status().name()).param("created", Jdbc.ts(r.createdAt())).param("registration", registrationJson)
+        .update();
+    history(r.id(), null, r.status(), "created", null, r.createdAt());
+  }
+
+  /** What a team registration request registers; empty for a manifest submission. */
+  public Optional<Map<String, Object>> registrationOf(String id) {
+    return jdbc.sql("SELECT registration FROM governance_request WHERE id = :id AND request_kind = 'TEAM_REGISTRATION'").param("id", id)
+        .query(String.class).optional().map(json::readMap);
+  }
+
+  public Optional<String> storedRequestDigest(String id) {
+    return jdbc.sql("SELECT request_digest FROM governance_request WHERE id = :id").param("id", id).query(String.class).optional();
   }
 
   /** Identity of the operation for idempotency: the same key with another digest is a conflict. Mode is part of it. */

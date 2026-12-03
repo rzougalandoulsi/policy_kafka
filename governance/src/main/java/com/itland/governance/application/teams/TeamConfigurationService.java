@@ -2,6 +2,7 @@ package com.itland.governance.application.teams;
 
 import com.itland.governance.application.audit.AuditService;
 import com.itland.governance.domain.team.TeamConfiguration;
+import com.itland.governance.domain.team.TeamGovernance;
 import com.itland.governance.domain.team.TeamConfigurationChange;
 import com.itland.governance.domain.usage.QuotaReservation;
 import com.itland.governance.domain.usage.RepositoryUsage;
@@ -59,9 +60,11 @@ public class TeamConfigurationService {
   private final QuotaReservationRepository reservations;
   private final AuditService audit;
   private final Clock clock;
+  private final TeamGovernanceService governance;
 
   public TeamConfigurationService(TeamConfigurationRepository repository, PolicyConfigurationRepository configurations, RepositoryUsageRepository usage,
-                                  QuotaReservationRepository reservations, AuditService audit, Clock clock) {
+                                  QuotaReservationRepository reservations, AuditService audit, Clock clock, TeamGovernanceService governance) {
+    this.governance = governance;
     this.repository = repository;
     this.configurations = configurations;
     this.usage = usage;
@@ -79,9 +82,21 @@ public class TeamConfigurationService {
     return repository.findById(teamId).orElseGet(() -> TeamConfiguration.defaults(teamId, activeSeparator()));
   }
 
-  /** Same as {@link #get} but with the separator taken from the configuration snapshot of the current evaluation. */
-  public TeamConfiguration effective(String teamId, Map<String, Object> policyConfiguration) {
-    return repository.findById(teamId).orElseGet(() -> TeamConfiguration.defaults(teamId, separatorOf(policyConfiguration)));
+  /**
+   * What an evaluation in {@code environment} sees: the stored configuration (or the defaults, with the separator taken
+   * from the configuration snapshot of the evaluation) with the quota map replaced by the limits that apply in that
+   * environment: the team's override for the environment, else its override for every environment, else the enabled
+   * global definition.
+   */
+  public TeamConfiguration effective(String teamId, Map<String, Object> policyConfiguration, String environment) {
+    TeamConfiguration base = repository.findById(teamId).orElseGet(() -> TeamConfiguration.defaults(teamId, separatorOf(policyConfiguration)));
+    Map<String, Long> quotas = new TreeMap<>();
+    for (TeamGovernance.EffectiveLimit limit : governance.effectiveLimits(teamId, environment, clock.instant())) {
+      String key = TeamGovernance.METRIC_KEYS.get(limit.metric());
+      if (key != null) quotas.put(key, limit.limit());
+    }
+    return new TeamConfiguration(base.teamId(), base.version(), base.authorizedPrefixes(), quotas, base.allowedRoles(), base.environments(),
+        base.source(), base.sourceVersion(), base.syncedAt(), base.comment(), base.updatedBy(), base.createdAt(), base.updatedAt());
   }
 
   public TeamConfiguration upsert(String teamId, UpsertCommand c, String actor) {

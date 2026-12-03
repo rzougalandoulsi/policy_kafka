@@ -29,6 +29,20 @@ public final class RequestLifecycle {
 
   private RequestLifecycle() {}
 
+  /**
+   * A team registration has no manifest stages and no plan: it is sent to the Orchestrator and ends with its answer.
+   * Kept apart from the manifest transitions so that an execution outcome can never end a manifest request that has
+   * no authorized plan.
+   */
+  private static final Map<RequestStatus, Set<RequestStatus>> REGISTRATION = Map.of(
+      RECEIVED, Set.of(SUBMITTED),
+      SUBMITTED, Set.of(COMPLETED, FAILED));
+
+  public static boolean canTransitionRegistration(RequestStatus from, RequestStatus to) {
+    return REGISTRATION.getOrDefault(from, Set.of()).contains(to);
+  }
+
+
   public static boolean canTransition(RequestStatus from, RequestStatus to) {
     return ALLOWED.getOrDefault(from, Set.of()).contains(to);
   }

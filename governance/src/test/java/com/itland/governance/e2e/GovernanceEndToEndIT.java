@@ -1072,4 +1072,165 @@ class GovernanceEndToEndIT {
     jdbc.sql("UPDATE kafka_dead_letter SET resolved_at = now() WHERE event_id = :e").param("e", eventId).update();
   }
 
+  // ---------------------------------------------------------------- team governance configuration, registration, releases
+
+  @SuppressWarnings("unchecked")
+  Map<String, Object> governanceOf(String teamId) {
+    return client.get().uri("/api/v1/admin/teams/" + teamId + "/governance").header("Authorization", "Bearer " + AUDITOR).exchange()
+        .expectStatus().isOk().expectBody(Map.class).returnResult().getResponseBody();
+  }
+
+  String revisionOf(String teamId) {
+    return "\"" + governanceOf(teamId).get("revision") + "\"";
+  }
+
+  @Test
+  @Order(32)
+  @SuppressWarnings("unchecked")
+  void teamGovernanceIsEditedWithExpectedRevisionsAndAppliesToTheNextEvaluation() {
+    configureTeam(List.of("team-a."), Map.of("topicPartitions", 4096), "governance scenarios");
+    Map<String, Object> before = governanceOf("team-a");
+    assertThat(before).containsEntry("status", "ACTIVE");
+    assertThat((List<Map<String, Object>>) before.get("prefixes")).extracting(p -> p.get("prefix")).containsExactly("team-a.");
+    assertThat((List<Map<String, Object>>) before.get("effectiveLimits")).anySatisfy(l -> assertThat(l)
+        .containsEntry("metric", "TOPIC_PARTITIONS").containsEntry("scopeKey", "EACH_ENVIRONMENT").containsEntry("limit", 4096).containsEntry("source", "TEAM_OVERRIDE"));
+    client.get().uri("/api/v1/admin/teams/team-a/governance").header("Authorization", "Bearer " + DEV).exchange().expectStatus().isForbidden();
+    client.get().uri("/api/v1/admin/teams/no-such-team/governance").header("Authorization", "Bearer " + AUDITOR).exchange().expectStatus().isNotFound();
+
+    // A03: a second prefix; a name matching either one passes.
+    String rev = "\"" + before.get("revision") + "\"";
+    Map<String, Object> allocated = client.post().uri("/api/v1/admin/teams/team-a/prefixes").header("Authorization", "Bearer " + ADMIN).header("If-Match", rev)
+        .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("prefix", "shared-a.", "reason", "shared namespace")).exchange()
+        .expectStatus().isCreated().expectHeader().exists("ETag").expectBody(Map.class).returnResult().getResponseBody();
+    String prefixId = (String) ((Map<String, Object>) allocated.get("prefix")).get("id");
+    // The revision moved: the same If-Match is now stale, and a pattern is not a prefix.
+    client.post().uri("/api/v1/admin/teams/team-a/prefixes").header("Authorization", "Bearer " + ADMIN).header("If-Match", rev)
+        .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("prefix", "other-a.")).exchange()
+        .expectStatus().isEqualTo(412).expectBody().jsonPath("$.code").isEqualTo("REVISION_MISMATCH");
+    client.post().uri("/api/v1/admin/teams/team-a/prefixes").header("Authorization", "Bearer " + ADMIN)
+        .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("prefix", "team-*")).exchange().expectStatus().isBadRequest();
+    client.post().uri("/api/v1/admin/teams/team-a/prefixes").header("Authorization", "Bearer " + ADMIN)
+        .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("prefix", "shared-a.")).exchange().expectStatus().isEqualTo(409);
+    List<Map<String, Object>> both = List.of(topic("team-a.gov.one", 1), topic("shared-a.gov.two", 1));
+    awaitStatus((String) submitAccepted(DEV, manifest("repo-gov", "development", both, List.of())).get("requestId"), "COMPLETED");
+
+    // Revoked: the next evaluation no longer accepts the name; the existing topic is left alone.
+    client.delete().uri("/api/v1/admin/teams/team-a/prefixes/" + prefixId + "?reason=no+longer+shared").header("Authorization", "Bearer " + ADMIN)
+        .exchange().expectStatus().isOk().expectBody().jsonPath("$.prefix.status").isEqualTo("REVOKED");
+    submit(DEV, manifest("repo-gov", "development", List.of(topic("team-a.gov.one", 1), topic("shared-a.gov.two", 1), topic("shared-a.gov.three", 1)), List.of()),
+        "gov-" + UUID.randomUUID()).expectStatus().isEqualTo(422).expectBody().jsonPath("$.violations[0].policyId").isEqualTo("AUTHORIZED_PREFIX_REQUIRED");
+
+    // Quota: an allocation for one environment replaces the team's general one there, and only there.
+    client.put().uri("/api/v1/admin/teams/team-a/quotas/TOPIC_PARTITIONS").header("Authorization", "Bearer " + ADMIN).contentType(MediaType.APPLICATION_JSON)
+        .bodyValue(Map.of("scopeKey", "ENV:development", "limit", 0, "reason", "freeze development")).exchange()
+        .expectStatus().isEqualTo(428).expectBody().jsonPath("$.code").isEqualTo("REVISION_REQUIRED");
+    client.put().uri("/api/v1/admin/teams/team-a/quotas/TOPIC_PARTITIONS").header("Authorization", "Bearer " + ADMIN).header("If-Match", revisionOf("team-a"))
+        .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("scopeKey", "ENV:development", "limit", 0, "reason", "freeze development")).exchange()
+        .expectStatus().isOk().expectBody().jsonPath("$.override.limitValue").isEqualTo(0);
+    client.put().uri("/api/v1/admin/teams/team-a/quotas/PARTITIONS").header("Authorization", "Bearer " + ADMIN).header("If-Match", revisionOf("team-a"))
+        .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("limit", 1, "reason", "x")).exchange().expectStatus().isBadRequest();
+    submit(DEV, manifest("repo-gov-quota", "development", List.of(topic("team-a.gov.q", 2)), List.of()), "gov-q-" + UUID.randomUUID())
+        .expectStatus().isEqualTo(422).expectBody().jsonPath("$.violations[0].policyId").isEqualTo("TEAM_QUOTA_EXCEEDED");
+    client.delete().uri("/api/v1/admin/teams/team-a/quotas/TOPIC_PARTITIONS?scopeKey=ENV:development").header("Authorization", "Bearer " + ADMIN)
+        .header("If-Match", revisionOf("team-a")).exchange().expectStatus().isNoContent();
+    awaitStatus((String) submitAccepted(DEV, manifest("repo-gov-quota", "development", List.of(topic("team-a.gov.q", 2)), List.of())).get("requestId"), "COMPLETED");
+
+    // Global definition: version-checked like the rest.
+    List<Map<String, Object>> definitions = client.get().uri("/api/v1/admin/quotas").header("Authorization", "Bearer " + AUDITOR).exchange()
+        .expectStatus().isOk().expectBody(List.class).returnResult().getResponseBody();
+    // Eight metrics for every environment, plus the scope the override above needed; none is enforced until enabled.
+    assertThat(definitions).hasSize(9).allSatisfy(d -> assertThat(d).containsEntry("enabled", false));
+    assertThat(definitions).filteredOn(d -> "EACH_ENVIRONMENT".equals(d.get("scopeKey"))).hasSize(8);
+    assertThat(definitions).filteredOn(d -> "ENV:development".equals(d.get("scopeKey"))).singleElement()
+        .satisfies(d -> assertThat(d).containsEntry("metric", "TOPIC_PARTITIONS").containsEntry("unit", "PARTITION"));
+    client.put().uri("/api/v1/admin/quotas/SCHEMAS").header("Authorization", "Bearer " + ADMIN).header("If-Match", "\"7\"").contentType(MediaType.APPLICATION_JSON)
+        .bodyValue(Map.of("defaultLimit", 500, "enabled", true, "reason", "first allocation")).exchange().expectStatus().isEqualTo(412);
+    client.put().uri("/api/v1/admin/quotas/SCHEMAS").header("Authorization", "Bearer " + ADMIN).header("If-Match", "\"1\"").contentType(MediaType.APPLICATION_JSON)
+        .bodyValue(Map.of("defaultLimit", 500, "enabled", true, "reason", "first allocation")).exchange()
+        .expectStatus().isOk().expectBody().jsonPath("$.revision").isEqualTo(2).jsonPath("$.defaultLimit").isEqualTo(500);
+    assertThat((List<Map<String, Object>>) governanceOf("team-a").get("effectiveLimits")).anySatisfy(l -> assertThat(l)
+        .containsEntry("metric", "SCHEMAS").containsEntry("limit", 500).containsEntry("source", "DEFINITION"));
+
+    // Parameters and status: unknown keys are refused, two edits from the same revision cannot both win.
+    String current = revisionOf("team-a");
+    client.patch().uri("/api/v1/admin/teams/team-a/governance").header("Authorization", "Bearer " + ADMIN).header("If-Match", current)
+        .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("policyParameters", Map.of("skipNaming", true))).exchange().expectStatus().isBadRequest();
+    client.patch().uri("/api/v1/admin/teams/team-a/governance").header("Authorization", "Bearer " + ADMIN).header("If-Match", current)
+        .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("status", "SUSPENDED", "reason", "incident")).exchange()
+        .expectStatus().isOk().expectBody().jsonPath("$.status").isEqualTo("SUSPENDED");
+    client.patch().uri("/api/v1/admin/teams/team-a/governance").header("Authorization", "Bearer " + ADMIN).header("If-Match", current)
+        .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("status", "DISABLED")).exchange().expectStatus().isEqualTo(412);
+    submit(DEV, manifest("repo-gov", "development", List.of(topic("team-a.gov.one", 1)), List.of()), "gov-s-" + UUID.randomUUID())
+        .expectStatus().isEqualTo(409).expectBody().jsonPath("$.code").isEqualTo("TEAM_NOT_ACTIVE");
+    client.patch().uri("/api/v1/admin/teams/team-a/governance").header("Authorization", "Bearer " + ADMIN).header("If-Match", revisionOf("team-a"))
+        .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("status", "ACTIVE", "reason", "incident closed")).exchange().expectStatus().isOk();
+
+    assertThat(jdbc.sql("SELECT DISTINCT action FROM audit_event WHERE target_type = 'team_governance_config' AND target_id = 'team-a'").query(String.class).list())
+        .contains("TEAM_PREFIX_ALLOCATED", "TEAM_PREFIX_REVOKED", "TEAM_QUOTA_OVERRIDE_SET", "TEAM_QUOTA_OVERRIDE_REVOKED", "TEAM_GOVERNANCE_UPDATED");
+    // The legacy view still reads the same data.
+    client.get().uri("/api/v1/admin/teams/team-a").header("Authorization", "Bearer " + AUDITOR).exchange().expectStatus().isOk()
+        .expectBody().jsonPath("$.authorizedPrefixes.length()").isEqualTo(1).jsonPath("$.quotas.topicPartitions").isEqualTo(4096);
+  }
+
+  @Test
+  @Order(33)
+  @SuppressWarnings("unchecked")
+  void teamRegistrationCreatesAPendingProfileAndActivatesItOnConfirmation() {
+    String teamId = "team-reg-" + UUID.randomUUID().toString().substring(0, 8);
+    Map<String, Object> body = Map.of("teamId", teamId, "displayName", "Registered team", "metadata", Map.of("costCenter", "cc-42"),
+        "prefixes", List.of(Map.of("prefix", teamId + ".")), "quotas", Map.of("TOPIC_PARTITIONS", 64), "reason", "onboarding");
+    client.post().uri("/api/v1/admin/teams").header("Authorization", "Bearer " + AUDITOR).contentType(MediaType.APPLICATION_JSON).bodyValue(body)
+        .exchange().expectStatus().isForbidden();
+    Map<String, Object> accepted = client.post().uri("/api/v1/admin/teams").header("Authorization", "Bearer " + ADMIN).contentType(MediaType.APPLICATION_JSON)
+        .bodyValue(body).exchange().expectStatus().isAccepted().expectHeader().exists("Location").expectBody(Map.class).returnResult().getResponseBody();
+    String requestId = (String) accepted.get("requestId");
+    assertThat((Map<String, Object>) accepted.get("team")).containsEntry("registrationRequestId", requestId);
+
+    // A23: the confirmation is applied from durable work; the profile ends ACTIVE and the request COMPLETED.
+    await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> assertThat(governanceOf(teamId)).containsEntry("status", "ACTIVE"));
+    assertThat(jdbc.sql("SELECT status || ':' || request_kind FROM governance_request WHERE id = :r").param("r", requestId).query(String.class).single())
+        .isEqualTo("COMPLETED:TEAM_REGISTRATION");
+    // Only identity and general metadata travel to the Orchestrator.
+    String command = jdbc.sql("SELECT payload::text FROM kafka_outbox WHERE request_id = :r AND headers ->> 'commandType' = 'REGISTER_TEAM'").param("r", requestId)
+        .query(String.class).single();
+    assertThat(command).contains("Registered team").contains("cc-42").doesNotContain(teamId + ".\"").doesNotContain("TOPIC_PARTITIONS");
+    Map<String, Object> team = governanceOf(teamId);
+    assertThat((List<Map<String, Object>>) team.get("prefixes")).extracting(p -> p.get("prefix")).containsExactly(teamId + ".");
+    assertThat((List<Map<String, Object>>) team.get("quotaOverrides")).extracting(o -> o.get("metric") + "=" + o.get("limitValue")).containsExactly("TOPIC_PARTITIONS=64");
+
+    // The same registration again answers with the same request; another content for the team is a conflict.
+    client.post().uri("/api/v1/admin/teams").header("Authorization", "Bearer " + ADMIN).contentType(MediaType.APPLICATION_JSON).bodyValue(body)
+        .exchange().expectStatus().isOk().expectBody().jsonPath("$.requestId").isEqualTo(requestId).jsonPath("$.replayed").isEqualTo(true);
+    client.post().uri("/api/v1/admin/teams").header("Authorization", "Bearer " + ADMIN).contentType(MediaType.APPLICATION_JSON)
+        .bodyValue(Map.of("teamId", teamId, "displayName", "Another name")).exchange().expectStatus().isEqualTo(409);
+    assertThat(commandsSent(requestId, "REGISTER_TEAM")).isEqualTo(1);
+    assertThat(jdbc.sql("SELECT action FROM audit_event WHERE request_id = :r ORDER BY id").param("r", requestId).query(String.class).list())
+        .containsExactly("TEAM_REGISTRATION_REQUESTED", "TEAM_REGISTRATION_COMPLETED");
+  }
+
+  @Test
+  @Order(34)
+  @SuppressWarnings("unchecked")
+  void theExpectedPolicyReleaseIsRecordedOnceAndSelectedForTheDeploymentRealm() {
+    Map<String, Object> current = client.get().uri("/api/v1/admin/policy-releases/current").header("Authorization", "Bearer " + AUDITOR).exchange()
+        .expectStatus().isOk().expectBody(Map.class).returnResult().getResponseBody();
+    Map<String, Object> active = client.get().uri("/api/v1/admin/policy-releases/active").header("Authorization", "Bearer " + AUDITOR).exchange()
+        .expectStatus().isOk().expectBody(Map.class).returnResult().getResponseBody();
+    assertThat(active).containsEntry("deploymentRealm", "local");
+    Map<String, Object> release = (Map<String, Object>) active.get("release");
+    assertThat(release).containsEntry("id", current.get("releaseId")).containsEntry("inputContractVersion", 2);
+    assertThat(((Map<String, Object>) release.get("bundleManifest")).keySet()).containsExactlyInAnyOrderElementsOf(PlatformContainers.BUNDLES);
+    assertThat((Map<String, Object>) active.get("selection")).containsEntry("releaseId", current.get("releaseId"));
+    assertThat((Map<String, Object>) active.get("runtime")).containsEntry("match", true);
+
+    List<Map<String, Object>> releases = client.get().uri("/api/v1/admin/policy-releases").header("Authorization", "Bearer " + AUDITOR).exchange()
+        .expectStatus().isOk().expectBody(List.class).returnResult().getResponseBody();
+    assertThat(releases).extracting(r -> r.get("id")).contains(current.get("releaseId"));
+    // Reading it again records nothing new.
+    long rows = jdbc.sql("SELECT count(*) FROM policy_release").query(Long.class).single();
+    client.get().uri("/api/v1/admin/policy-releases/active").header("Authorization", "Bearer " + AUDITOR).exchange().expectStatus().isOk();
+    assertThat(jdbc.sql("SELECT count(*) FROM policy_release").query(Long.class).single()).isEqualTo(rows);
+    client.get().uri("/api/v1/admin/policy-releases").header("Authorization", "Bearer " + DEV).exchange().expectStatus().isForbidden();
+  }
+
 }

@@ -68,6 +68,15 @@ public class ManifestCommandPublisher {
     return enqueue(cmd, request.id());
   }
 
+  /** Team identity and general metadata only: prefixes, quotas and exceptions stay in Governance. Contract version 2. */
+  public String enqueueRegisterTeam(ManifestRequest request, String displayName, Map<String, String> metadata) {
+    ManifestCommand cmd = base(request, ManifestCommandType.REGISTER_TEAM, null, null, null).setContractVersion(2)
+        .setPayload(com.itland.platform.avro.RegisterTeamPayload.newBuilder().setDisplayName(displayName == null ? "" : displayName)
+            .setMetadata(metadata == null ? Map.of() : metadata).build())
+        .build();
+    return enqueue(cmd, request.id());
+  }
+
   /** Withdraws the commands of a request that were stored but not published yet; returns how many. */
   public int cancelUnpublished(String requestId) {
     return outbox.cancelPending(requestId);
