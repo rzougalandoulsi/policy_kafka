@@ -38,6 +38,7 @@ import org.flowable.job.api.Job;
 import org.flowable.spring.SpringProcessEngineConfiguration;
 import org.flowable.task.api.Task;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -96,6 +97,7 @@ import static org.mockito.Mockito.verify;
     "governance.opa.revision-check-interval=1h",
     "governance.work.retry-backoff=1s",
     "governance.work.max-attempts=4",
+    "governance.execution.recovery-interval=1h",
     "flowable.process.async.executor.default-timer-job-acquire-wait-time=1s",
     "flowable.process.async.executor.default-async-job-acquire-wait-time=1s",
     "logging.structured.format.console=",
@@ -153,9 +155,18 @@ class ApprovalWorkflowIT {
     client = WebTestClient.bindToServer().baseUrl("http://localhost:" + port).responseTimeout(Duration.ofSeconds(30)).build();
   }
 
+  @Autowired com.itland.governance.application.execution.ExecutionCoordinator execution;
+
   @BeforeEach
   void defaults() {
     fx.resetRequirements();
+  }
+
+  /** No backend answers in this suite, so an authorized plan never completes: free the team for the next test. */
+  @AfterEach
+  void freeTeamSlot() {
+    jdbc.sql("DELETE FROM team_slot_waiter").update();
+    jdbc.sql("UPDATE team_execution_slot SET owner_request_id = NULL, owner_plan_id = NULL, state = 'IDLE', acquired_at = NULL").update();
   }
 
   // ---- helpers ----
@@ -380,8 +391,19 @@ class ApprovalWorkflowIT {
     assertThat(commands.get(0).payloadJson()).contains(revalidation.get().id()).contains(s.plan().planId());
     assertThat(blocking.transactional(() -> reservations.findOpenByTeam(TEAM, clock.instant())))
         .anySatisfy(r -> assertThat(r.requestId()).isEqualTo(s.request().id()));
-    assertThat(auditActions(s.request().id())).contains("APPROVAL_APPROVED", "APPROVAL_RELEASE_STAGE2");
+    assertThat(auditActions(s.request().id())).contains("APPROVAL_APPROVED", "APPROVAL_RELEASE_STAGE2", "EXECUTION_AUTHORIZED");
     assertThat(historic(s.approval().processInstanceId()).getEndTime()).isNotNull();
+
+    // The authorization ledger: one live authorization for the plan, bound to the evaluation, the plan digest and the
+    // team slot generation, and the command carries the same generation, state token and reference.
+    Map<String, Object> authorization = jdbc.sql("SELECT * FROM execution_authorization WHERE request_id = :r").param("r", s.request().id()).query().singleRow();
+    assertThat(authorization).containsEntry("plan_id", s.plan().planId()).containsEntry("plan_digest", s.plan().planDigest())
+        .containsEntry("evaluation_id", revalidation.get().id()).containsEntry("status", "ISSUED").containsEntry("team_id", TEAM);
+    long fence = ((Number) authorization.get("team_fencing_token")).longValue();
+    assertThat(fence).isPositive();
+    assertThat(commands.get(0).payloadJson().replace(" ", "")).contains("\"contractVersion\":2").contains(String.valueOf(authorization.get("id")));
+    assertThat(jdbc.sql("SELECT owner_request_id || '/' || state || '/' || fencing_token FROM team_execution_slot WHERE team_id = :t").param("t", TEAM)
+        .query(String.class).single()).isEqualTo(s.request().id() + "/HELD/" + fence);
   }
 
   @Test
@@ -808,9 +830,20 @@ class ApprovalWorkflowIT {
 
     fx.stubOpa(DecisionType.ALLOW, List.of());
     decide(APPROVER_1, before.approval().id(), ApprovalVerdict.APPROVE);
-    decide(APPROVER_1, after.approval().id(), ApprovalVerdict.APPROVE);
     awaitStatus(before.request().id(), RequestStatus.PLAN_AUTHORIZED);
+    // Both requests are of one team: the second approved plan waits for the team slot the first one holds.
+    decide(APPROVER_1, after.approval().id(), ApprovalVerdict.APPROVE);
+    await().atMost(RELEASE).untilAsserted(() -> assertThat(reasonCode(after.request().id())).isEqualTo("WAITING_FOR_TEAM_SLOT"));
+    assertThat(request(after.request().id()).status()).isEqualTo(RequestStatus.PENDING_APPROVAL_STAGE2);
+    assertThat(outboxOf(after.request().id())).isEmpty();
+    // The first execution ends (here: its slot is released as a confirmed outcome would): the waiting one goes on.
+    blocking.transactionalVoid(() -> execution.release(request(before.request().id()), "outcome confirmed (test)"));
     awaitStatus(after.request().id(), RequestStatus.PLAN_AUTHORIZED);
+    assertThat(auditActions(after.request().id())).contains("TEAM_SLOT_WAITING", "TEAM_SLOT_GRANTED");
+    List<Long> generations = jdbc.sql("SELECT team_fencing_token FROM execution_authorization WHERE request_id IN (:a, :b) ORDER BY issued_at")
+        .param("a", before.request().id()).param("b", after.request().id()).query(Long.class).list();
+    assertThat(generations).hasSize(2);
+    assertThat(generations.get(1)).as("a new owner of the slot gets a higher generation").isGreaterThan(generations.get(0));
     assertThat(history.createHistoricProcessInstanceQuery().processInstanceId(childBefore.getId()).singleResult().getProcessDefinitionVersion()).isEqualTo(previous);
   }
 

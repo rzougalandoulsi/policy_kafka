@@ -28,6 +28,9 @@ import java.util.UUID;
 @Component
 public class ManifestCommandPublisher {
 
+  /** Commands are sent in contract version 2: update actions, plan facts, state token, fencing, plan status. */
+  public static final int CONTRACT_VERSION = 2;
+
   private final OutboxRepository outbox;
   private final GovernanceProperties.Kafka kafka;
   private final GovernanceProperties.Workflow workflow;
@@ -42,23 +45,38 @@ public class ManifestCommandPublisher {
 
   public String enqueueSubmit(ManifestRequest request) {
     RepoDesired desired = ManifestMapper.toAvro(request.manifest());
-    ManifestCommand cmd = base(request, ManifestCommandType.SUBMIT_MANIFEST, null, null, null)
+    ManifestCommand cmd = base(request, ManifestCommandType.SUBMIT_MANIFEST, null, null, null).setContractVersion(CONTRACT_VERSION)
         .setPayload(SubmitManifestPayload.newBuilder().setManifest(desired).setManifestDigest(request.manifestDigest()).setDryRun(request.dryRun()).build())
         .build();
     return enqueue(cmd, request.id());
   }
 
-  public String enqueueAuthorize(ManifestRequest request, ProposedPlan plan, String decisionId) {
-    Instant now = clock.instant();
-    ManifestCommand cmd = base(request, ManifestCommandType.AUTHORIZE_PLAN, plan.planId(), plan.planDigest(), decisionId)
-        .setPayload(AuthorizePlanPayload.newBuilder().setStateVersion(plan.stateVersion())
-            .setAuthorizationExpiresAt(now.plus(workflow.authorizationValidity())).build())
+  /** A stored command: the logical identity the receiver deduplicates on, and the outbox row that carries it. */
+  public record Sent(String commandId, String outboxId) {}
+
+  /**
+   * The execution command of one authorization (contract version 2): the exact plan by id and digest, the state token
+   * it was computed against, the generation of the team slot, the instant after which the backend must refuse it, and
+   * the authorization id for correlation. The backend needs nothing else from Governance to execute.
+   */
+  public Sent enqueueAuthorize(ManifestRequest request, ProposedPlan plan, String decisionId, String authorizationId, long teamFencingToken, Instant notAfter) {
+    ManifestCommand cmd = base(request, ManifestCommandType.AUTHORIZE_PLAN, plan.planId(), plan.planDigest(), decisionId).setContractVersion(CONTRACT_VERSION)
+        .setPayload(AuthorizePlanPayload.newBuilder().setStateVersion(plan.stateVersion()).setAuthorizationExpiresAt(notAfter)
+            .setExpectedStateToken(plan.stateToken()).setTeamFencingToken(teamFencingToken).setAuthorizationReference(authorizationId).build())
+        .build();
+    return new Sent(cmd.getCommandId(), enqueue(cmd, request.id()));
+  }
+
+  /** Asks what became of a plan and of the execution command sent for it. A query: it changes nothing at the backend. */
+  public String enqueuePlanStatus(ManifestRequest request, String planId, String planDigest, String executeCommandId) {
+    ManifestCommand cmd = base(request, ManifestCommandType.GET_PLAN_STATUS, planId, planDigest, null).setContractVersion(CONTRACT_VERSION)
+        .setPayload(com.itland.platform.avro.GetPlanStatusPayload.newBuilder().setExecuteCommandId(executeCommandId).build())
         .build();
     return enqueue(cmd, request.id());
   }
 
   public String enqueueReject(ManifestRequest request, String planId, String planDigest, String decisionId, String reasonCode, List<PolicyViolation> violations) {
-    ManifestCommand cmd = base(request, ManifestCommandType.REJECT_PLAN, planId, planDigest, decisionId)
+    ManifestCommand cmd = base(request, ManifestCommandType.REJECT_PLAN, planId, planDigest, decisionId).setContractVersion(CONTRACT_VERSION)
         .setPayload(RejectPlanPayload.newBuilder().setReasonCode(reasonCode)
             .setViolations(violations.stream().map(v -> com.itland.platform.avro.PolicyViolation.newBuilder()
                 .setPolicyId(v.policyId()).setSeverity(v.severity()).setMessage(v.message() == null ? "" : v.message())

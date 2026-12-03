@@ -25,6 +25,8 @@ step by step, Artifactory layout, re-runs), `deploy/helm/governance/README.md` (
 | `governance_inbox_retry` / `governance_kafka_deadletters_open` | events stored and not processed yet (`kafka_inbox.status = 'RECEIVED'`; their retries are carried by `governance_work_item`) / dead letters (alert on open > 0) |
 | `governance_approvals_pending` | human backlog |
 | `governance_approvals_resolved_total{stage,status}` | approval case outcomes |
+| `governance_team_slots_held` / `governance_team_slots_waiters` | teams with an apply in flight / requests queued behind them (a waiter count that keeps growing for one team means its slot owner is stuck) |
+| `governance_team_slots_recovery`, `governance_execution_outcome_unknown` | executions whose outcome is unknown and the team slots kept for them: alert on > 0, see "Execution recovery" |
 | `governance_workflow_instances_active`, `governance_workflow_timers_pending` | running approval processes and their deadline timers |
 | `governance_workflow_jobs_deadletter` | engine jobs that exhausted their retries (a deadline whose effects failed): alert on > 0, see "Approval workflow operations" |
 | `governance_shadow_findings_total{policyId,kind}` | what a shadow-mode policy would have denied / sent to approval; the soak evidence before flipping it to enforce |
@@ -51,6 +53,8 @@ step by step, Artifactory layout, re-runs), `deploy/helm/governance/README.md` (
 | Stage 2 `EVALUATION_ERROR` "Usage snapshot ... older than the plan" | Governance has not consumed the confirmed state the plan was computed against (`teams.repo.manifest` lag, missing read ACL, consumer disabled) | check the usage consumer logs/lag, `governance_usage_snapshots_total`; the work item retries by itself; `GOVERNANCE_USAGE_REQUIRE_FRESH_SNAPSHOT=false` disables the guard (quotas may then undercount) |
 | `TEAM_QUOTA_EXCEEDED` although the team "has room" | reservations of in-flight plans count; or confirmed usage includes another repository of the team | `GET /api/v1/admin/teams/{id}/usage` (capacity per environment, repositories, open reservations) |
 | 409 `TEAM_CONFIGURATION_EXTERNAL` on a team edit | the team is owned by an external registry | edit the registry, or save with `source=governance` to take ownership (audited) |
+| Request `SUBMITTED` or `PENDING_APPROVAL_STAGE2` with reason code `WAITING_FOR_TEAM_SLOT` | another apply request of the team holds the execution slot | nothing to do: it resumes when the owner reaches a confirmed outcome. Owner in `team_execution_slot`; if the owner is in `RECOVERY_REQUIRED`, see "Execution recovery" |
+| Request `RECOVERY_REQUIRED` | the execution command got no acknowledgement in time, or the execution no outcome | "Execution recovery" |
 | Dead letters | poison record or handler bug | `GET /api/v1/admin/dead-letters`, fix, `POST /api/v1/admin/dead-letters/{id}/resolve` |
 | Case `APPROVED`, request still `PENDING_APPROVAL_*` with reason code `POLICY_EVALUATION_RETRY` | the evaluation that follows the approval failed (OPA, bundle revisions); the vote is kept | fix OPA; the `REVALIDATE_APPROVAL` work item retries by itself. After `governance.work.max-attempts` the request is `FAILED` (`POLICY_EVALUATION_UNAVAILABLE`) and must be resubmitted |
 | Request back in `PENDING_APPROVAL_*` after an approval, reason code `APPROVAL_REQUIRED_AGAIN` | the policies still ask for an approval with the evidence in hand: a new requirement, changed approver groups or quorum, or evidence past `governance.workflow.approval-evidence-ttl` | a new case (next round) is open for what is outstanding; it needs its own votes |
@@ -284,6 +288,29 @@ approved case is the `REVALIDATE_APPROVAL` work item (`governance_work_item`).
   (`flowable.history-cleaning-after`); `audit_event` is the audit trail and is never cleaned by the engine.
 - **Shutdown**: the executor stops accepting jobs and waits up to 20 s for running ones; in the `openshift` profile
   acquired jobs are handed back (`unlock-owned-jobs`) and replicas take turns acquiring (`global-acquire-lock-enabled`).
+
+## Execution recovery
+A request in `RECOVERY_REQUIRED` (reason code `EXECUTION_OUTCOME_UNKNOWN`) had its execution command dispatched and
+Governance does not know what became of it. Its team's slot is kept on purpose: every other apply request of the team
+waits (`WAITING_FOR_TEAM_SLOT`) until the outcome is known. Nothing is redispatched automatically.
+
+- **See it.** `SELECT r.id, r.team_id, a.id, a.status, a.command_id, a.plan_id, a.expires_at, a.last_status_query_at FROM execution_authorization a JOIN governance_request r ON r.id = a.request_id WHERE a.status = 'OUTCOME_UNKNOWN'`;
+  `SELECT * FROM team_execution_slot WHERE state <> 'IDLE'`; `SELECT * FROM team_slot_waiter ORDER BY team_id, enqueued_at`.
+- **What resolves it by itself.** The backend's outcome event arriving late, or its answer to `GET_PLAN_STATUS`
+  (sent every `governance.execution.status-query-interval`): `COMPLETED` or `FAILED` ends the request, `EXECUTING`
+  puts it back in `EXECUTING`, a plan never executed ends it as `REJECTED_BY_ORCHESTRATOR` with reason code
+  `EXECUTION_NOT_STARTED`. Audit actions `EXECUTION_OUTCOME_UNKNOWN`, `EXECUTION_STATUS_REPORTED`.
+- **When it does not.** The backend is down, or answers `UNKNOWN_PLAN` (it lost the plan). Restore the backend first.
+  If the plan is really gone, establish what was executed from the backend's own records before anything else; only
+  then close the request by hand, in one transaction: set the authorization to `COMPLETED` (or `INVALIDATED` when
+  nothing ran), the request to `COMPLETED` / `FAILED`, and the slot to `IDLE` with its owner columns null. The
+  recovery sweep then hands the idle slot to the oldest waiting request at its next run.
+- **A team that seems blocked without recovery.** The slot owner is `SUBMITTED` and the Orchestrator has not answered:
+  the planning command is sent again every `governance.execution.planning-timeout` (audit `PLAN_REQUEST_RESENT`).
+  The owner can be cancelled through the API as long as no execution command was issued, which frees the slot.
+- **Upgrade to this version.** V16 gives the slot of each team to its oldest request already past admission; the
+  other in-flight requests of that team finish under the earlier rules. Governance and the Orchestrator must both
+  speak contract version 2 before this version is deployed.
 
 ## Security notes
 - Local stack: OPA has no published port; its bundle endpoint on Governance is guarded by `OPA_BUNDLE_TOKEN` and must stay off the public network.

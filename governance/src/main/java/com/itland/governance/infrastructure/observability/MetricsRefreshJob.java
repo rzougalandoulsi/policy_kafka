@@ -18,6 +18,8 @@ import org.springframework.stereotype.Component;
 @Component
 public class MetricsRefreshJob {
 
+  private final com.itland.governance.infrastructure.persistence.TeamExecutionSlotRepository slots;
+  private final com.itland.governance.infrastructure.persistence.ExecutionAuthorizationRepository authorizations;
   private final GovernanceMetrics metrics;
   private final ApprovalRepository approvals;
   private final OutboxRepository outbox;
@@ -31,7 +33,11 @@ public class MetricsRefreshJob {
 
   public MetricsRefreshJob(GovernanceMetrics metrics, ApprovalRepository approvals, OutboxRepository outbox, InboxRepository inbox,
                            DeadLetterRepository deadLetters, QuotaReservationRepository reservations, RuntimeService runtime,
-                           ManagementService management, Blocking blocking, Clock clock) {
+                           ManagementService management, Blocking blocking, Clock clock,
+                           com.itland.governance.infrastructure.persistence.TeamExecutionSlotRepository slots,
+                           com.itland.governance.infrastructure.persistence.ExecutionAuthorizationRepository authorizations) {
+    this.slots = slots;
+    this.authorizations = authorizations;
     this.metrics = metrics;
     this.approvals = approvals;
     this.outbox = outbox;
@@ -57,6 +63,10 @@ public class MetricsRefreshJob {
           .processDefinitionKeys(java.util.Set.of(ApprovalProcess.MANIFEST_APPROVAL, ApprovalProcess.ACTION_PLAN_APPROVAL)).count());
       metrics.workflowTimersPending(management.createTimerJobQuery().count());
       metrics.workflowDeadLetterJobs(management.createDeadLetterJobQuery().count());
+      metrics.slotsHeld(slots.countByState(com.itland.governance.domain.execution.TeamExecutionSlot.State.HELD));
+      metrics.slotsInRecovery(slots.countByState(com.itland.governance.domain.execution.TeamExecutionSlot.State.RECOVERY_REQUIRED));
+      metrics.slotWaiters(slots.countWaiters());
+      metrics.executionsUnknown(authorizations.countByStatus(com.itland.governance.domain.execution.ExecutionAuthorization.Status.OUTCOME_UNKNOWN));
     });
   }
 }

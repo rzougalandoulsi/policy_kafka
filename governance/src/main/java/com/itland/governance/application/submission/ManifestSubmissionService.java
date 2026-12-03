@@ -66,13 +66,16 @@ public class ManifestSubmissionService {
 
   private final com.itland.governance.application.teams.TeamGovernanceService teams;
   private final com.itland.governance.application.exceptions.GrantFreshnessGuard grantGuard;
+  private final com.itland.governance.application.execution.ExecutionCoordinator execution;
 
   public ManifestSubmissionService(ManifestRequestRepository requests, DecisionRepository decisions, PolicyEvaluationService evaluation,
                                    ApprovalWorkflowService approvals, ManifestCommandPublisher publisher, TeamAuthorization authorization,
                                    AuditService audit, Blocking blocking, Clock clock,
                                    RequestArtifactRepository artifacts, WorkItemRepository work, Json json,
                                    com.itland.governance.application.teams.TeamGovernanceService teams,
-                                   com.itland.governance.application.exceptions.GrantFreshnessGuard grantGuard) {
+                                   com.itland.governance.application.exceptions.GrantFreshnessGuard grantGuard,
+                                   com.itland.governance.application.execution.ExecutionCoordinator execution) {
+    this.execution = execution;
     this.teams = teams;
     this.grantGuard = grantGuard;
     this.requests = requests;
@@ -221,7 +224,7 @@ public class ManifestSubmissionService {
       throw new IllegalStateException("Concurrent modification of request " + requestId);
     }
     switch (decision.type()) {
-      case ALLOW -> publisher.enqueueSubmit(request);
+      case ALLOW -> execution.requestPlan(request);
       case REQUIRE_APPROVAL -> {
         if (request.dryRun()) {
           requests.reasonCode(requestId, "MANIFEST_APPROVAL_REQUIRED");
@@ -263,7 +266,7 @@ public class ManifestSubmissionService {
     switch (decision.type()) {
       case ALLOW -> {
         move(request, RequestStatus.SUBMITTED, "Approved; submitted to orchestrator", now);
-        outboxId = publisher.enqueueSubmit(request);
+        outboxId = execution.requestPlan(request);
       }
       case DENY -> move(request, RequestStatus.STAGE1_DENIED, "Denied on re-evaluation after approval: "
           + decision.blockingViolations().stream().map(v -> v.policyId()).distinct().toList(), now);

@@ -932,7 +932,22 @@ class GovernanceEndToEndIT {
     assertThat(evaluations.get(1).get("plan_id")).isNotNull();
     // Admission, plan evaluation and the execution result each ran as one durable work item.
     assertThat(jdbc.sql("SELECT work_type || ':' || status FROM governance_work_item WHERE request_id = :r ORDER BY created_at, id").param("r", requestId)
-        .query(String.class).list()).containsExactly("EVALUATE_MANIFEST:DONE", "PROCESS_PLAN:DONE", "APPLY_RESULT:DONE");
+        .query(String.class).list()).containsExactly("EVALUATE_MANIFEST:DONE", "PROCESS_PLAN:DONE", "APPLY_RESULT:DONE", "APPLY_RESULT:DONE");
+    // The two results are the backend's acknowledgement (EXECUTION_STARTED) and its confirmed outcome.
+    assertThat(jdbc.sql("SELECT to_status FROM request_status_history WHERE request_id = :r ORDER BY id").param("r", requestId).query(String.class).list())
+        .containsSubsequence("SUBMITTED", "PLAN_PROPOSED", "PLAN_AUTHORIZED", "EXECUTING", "COMPLETED");
+    // One authorization for the plan, issued under the team slot's generation, closed by the confirmed outcome; the
+    // execution command was a contract version 2 command carrying that generation and the plan's state token.
+    Map<String, Object> authorization = jdbc.sql("SELECT * FROM execution_authorization WHERE request_id = :r").param("r", requestId).query().singleRow();
+    assertThat(authorization).containsEntry("status", "COMPLETED").containsEntry("team_id", "team-a");
+    assertThat(((Number) authorization.get("team_fencing_token")).longValue()).isPositive();
+    String command = jdbc.sql("SELECT payload::text FROM kafka_outbox WHERE request_id = :r AND headers->>'commandType' = 'AUTHORIZE_PLAN'").param("r", requestId)
+        .query(String.class).single().replace(" ", "");
+    assertThat(command).contains("\"contractVersion\":2").contains("\"teamFencingToken\":{\"long\":" + authorization.get("team_fencing_token") + "}")
+        .contains(String.valueOf(authorization.get("id"))).contains("expectedStateToken").contains(String.valueOf(authorization.get("command_id")));
+    // The slot is free again once the outcome is confirmed.
+    await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(
+        jdbc.sql("SELECT state FROM team_execution_slot WHERE team_id = 'team-a'").query(String.class).single()).isEqualTo("IDLE"));
     assertThat(decisions(requestId)).extracting(d -> d.get("stage") + ":" + d.get("type")).containsExactly("REQUEST:ALLOW", "ACTION_PLAN:ALLOW");
   }
 
@@ -1432,4 +1447,46 @@ class GovernanceEndToEndIT {
         .expectBody().jsonPath("$.violations[0].disposition").isEqualTo("BLOCKING");
   }
 
+
+  // ---------------------------------------------------------------- execution consistency
+
+  @Test
+  @Order(37)
+  @SuppressWarnings("unchecked")
+  void twoPlansOfOneTeamCannotBothSpendTheSameRemainingQuota() throws Exception {
+    // A10: room for 100 more partitions in development; two repositories of the team each ask for 60 at the same time.
+    Map<String, Map<String, Number>> current = (Map<String, Map<String, Number>>) teamUsage().get("currentByEnvironment");
+    int used = current == null || current.get("development") == null || current.get("development").get("topicPartitions") == null
+        ? 0 : current.get("development").get("topicPartitions").intValue();
+    configureTeam(List.of("team-a."), Map.of("topicPartitions", used + 100), "remaining quota of 100");
+    java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+    java.util.function.Function<String, java.util.concurrent.CompletableFuture<String>> submit = repo -> java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+      try { go.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+      // Five topics of 12 partitions (the most a topic may have in development): 60 per request.
+      return acceptedV2(submission("APPLY", repo, "development", java.util.stream.Stream.of("a", "b", "c", "d", "e")
+          .map(n -> topic("team-a." + repo + "." + n, 12)).toList()));
+    });
+    var a = submit.apply("slotone");
+    var b = submit.apply("slottwo");
+    go.countDown();
+    String first = a.get(30, java.util.concurrent.TimeUnit.SECONDS);
+    String second = b.get(30, java.util.concurrent.TimeUnit.SECONDS);
+    await().atMost(Duration.ofSeconds(90)).untilAsserted(() -> assertThat(List.of((String) request(DEV, first).get("status"), (String) request(DEV, second).get("status")))
+        .containsExactlyInAnyOrder("COMPLETED", "PLAN_REJECTED"));
+    String refused = "PLAN_REJECTED".equals(request(DEV, first).get("status")) ? first : second;
+    String admitted = refused.equals(first) ? second : first;
+    List<Map<String, Object>> refusedDecisions = decisions(refused);
+    assertThat((List<Map<String, Object>>) refusedDecisions.get(refusedDecisions.size() - 1).get("violations"))
+        .anySatisfy(v -> assertThat(v).containsEntry("policyId", "TEAM_QUOTA_EXCEEDED"));
+    // The team's plans were serialised: the refused one was planned only after the admitted one had completed, so its
+    // plan was computed on a state that already contained the other's topics.
+    Instant admittedDone = jdbc.sql("SELECT max(occurred_at) FROM request_status_history WHERE request_id = :r AND to_status = 'COMPLETED'").param("r", admitted)
+        .query(java.sql.Timestamp.class).single().toInstant();
+    Instant refusedPlanned = jdbc.sql("SELECT min(occurred_at) FROM request_status_history WHERE request_id = :r AND to_status = 'PLAN_PROPOSED'").param("r", refused)
+        .query(java.sql.Timestamp.class).single().toInstant();
+    assertThat(refusedPlanned).isAfterOrEqualTo(admittedDone);
+    assertThat(jdbc.sql("SELECT count(*) FROM execution_authorization WHERE request_id = :r").param("r", refused).query(Long.class).single()).isZero();
+    assertThat(jdbc.sql("SELECT state FROM team_execution_slot WHERE team_id = 'team-a'").query(String.class).single()).isEqualTo("IDLE");
+    assertThat(jdbc.sql("SELECT count(*) FROM team_slot_waiter WHERE team_id = 'team-a'").query(Long.class).single()).isZero();
+  }
 }

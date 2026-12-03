@@ -181,7 +181,7 @@ public class PolicyEvaluationService {
     trace.approvalEvidenceRefs = prepared.approvalEvidence().caseIds();
     trace.baseContextJson = json.write(base);
     trace.baseContextDigest = Digests.sha256(json.write(OpaInputAssembler.comparable(base)));
-    trace.configurationRevisions = configurationRevisions(prepared);
+    trace.configurationRevisions = configurationRevisions(prepared.snapshot(), prepared.team(), prepared.limits(), prepared.approvalDefaults());
 
     return opa.detect(base)
         .flatMap(detection -> {
@@ -298,13 +298,37 @@ public class PolicyEvaluationService {
     return name == null ? "" : name;
   }
 
-  private Map<String, Object> configurationRevisions(Prepared prepared) {
+  /**
+   * Final authorization check (data model 15.3, step 4): what the decision read, read again. Returns what differs:
+   * the policy release, or a configuration revision (policy parameters, team profile, a quota limit's source or
+   * revision, the approver settings). Call it in the authorizing transaction with the team row locked, so that a
+   * concurrent administrative change either is seen here or waits for the authorization to commit.
+   */
+  public java.util.Optional<String> configurationChangedSince(GovernanceDecision decision, ManifestRequest request) {
+    EvaluationEvidence evidence = decision.evidence();
+    if (evidence == null || evidence.configurationRevisions() == null || evidence.configurationRevisions().isEmpty()) return java.util.Optional.empty();
+    Instant now = clock.instant();
+    PolicySnapshot snapshot = configurations.activeSnapshot();
+    String release = snapshot.release() == null ? "" : snapshot.release().id();
+    if (opaProperties.verifyRevision() && !release.equals(decision.policyRevision())) {
+      return java.util.Optional.of("Policy release (decided on " + decision.policyRevision() + ", active " + release + ")");
+    }
+    TeamConfiguration team = teams.effective(request.teamId(), snapshot.configuration(), request.environment());
+    Map<String, Object> current = configurationRevisions(snapshot, team, teamGovernance.effectiveLimits(request.teamId(), request.environment(), now),
+        approvals.findActiveConfiguration().orElse(null));
+    if (current.equals(evidence.configurationRevisions())) return java.util.Optional.empty();
+    List<String> differing = current.keySet().stream().filter(k -> !java.util.Objects.equals(current.get(k), evidence.configurationRevisions().get(k))).toList();
+    return java.util.Optional.of("Configuration " + differing);
+  }
+
+  private Map<String, Object> configurationRevisions(PolicySnapshot snapshot, TeamConfiguration team, List<TeamGovernance.EffectiveLimit> limits,
+                                                     ApprovalConfiguration approvalDefaults) {
     Map<String, Object> out = new LinkedHashMap<>();
-    out.put("policyConfiguration", prepared.snapshot().configurationVersion());
-    out.put("team", prepared.team().version());
-    out.put("teamSource", prepared.team().source());
+    out.put("policyConfiguration", snapshot.configurationVersion());
+    out.put("team", team.version());
+    out.put("teamSource", team.source());
     Map<String, Object> quotas = new TreeMap<>();
-    for (TeamGovernance.EffectiveLimit limit : prepared.limits()) {
+    for (TeamGovernance.EffectiveLimit limit : limits) {
       Map<String, Object> q = new LinkedHashMap<>();
       q.put("source", limit.source());
       q.put("id", limit.sourceId());
@@ -312,7 +336,7 @@ public class PolicyEvaluationService {
       quotas.put(limit.metric(), q);
     }
     out.put("quotas", quotas);
-    if (prepared.approvalDefaults() != null) out.put("approvalConfiguration", prepared.approvalDefaults().version());
+    if (approvalDefaults != null) out.put("approvalConfiguration", approvalDefaults.version());
     return out;
   }
 

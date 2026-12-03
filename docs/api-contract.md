@@ -128,14 +128,16 @@ Returns `RequestView`. `status` is one of the fifteen target statuses; `statusRe
 |---|---|---|
 | `RECEIVED` | Stored, admission not finished | `RECEIVED` |
 | `VALIDATING_MANIFEST` | Admission is being retried (`POLICY_EVALUATION_RETRY`) | `EVALUATION_ERROR` without a plan |
-| `WAITING_FOR_PLAN` | Planning command issued | `SUBMITTED` |
+| `WAITING_FOR_PLAN` | Planning command issued; `WAITING_FOR_TEAM_SLOT` while another apply request of the team is in flight; `PLAN_STALE_REPLANNING` while a replacement plan is requested | `SUBMITTED` |
 | `VALIDATING_PLAN` | Plan received, evaluation in progress or being retried | `PLAN_PROPOSED`, `EVALUATION_ERROR` with a plan |
 | `PENDING_APPROVAL` | `MANIFEST_APPROVAL_REQUIRED` or `PLAN_APPROVAL_REQUIRED` | `PENDING_APPROVAL_STAGE1`, `PENDING_APPROVAL_STAGE2` |
 | `READY_FOR_EXECUTION` | Execution command issued | `PLAN_AUTHORIZED` |
+| `EXECUTING` | The backend acknowledged the command. Cannot be cancelled. | `EXECUTING` |
+| `RECOVERY_REQUIRED` | `EXECUTION_OUTCOME_UNKNOWN`: the command was dispatched and its outcome is not known yet. Not terminal: the backend is being asked; the request ends with what it reports. | `RECOVERY_REQUIRED` |
 | `COMPLETED` | Confirmed success | `COMPLETED` |
 | `DRY_RUN_COMPLETED` | Report complete: `PLAN_WOULD_BE_AUTHORIZED`, `PLAN_APPROVAL_REQUIRED` or `MANIFEST_APPROVAL_REQUIRED` | `DRY_RUN_COMPLETED` |
 | `REJECTED` | `POLICY_DENIED_MANIFEST` or `POLICY_DENIED_PLAN`; also a denied dry run | `STAGE1_DENIED`, `PLAN_REJECTED` |
-| `FAILED` | `EXECUTION_FAILED`, `PLAN_STALE`, `BACKEND_REJECTED`, `POLICY_EVALUATION_UNAVAILABLE` | `FAILED`, `STALE_PLAN`, `REJECTED_BY_ORCHESTRATOR` |
+| `FAILED` | `EXECUTION_FAILED`, `PLAN_STALE`, `BACKEND_REJECTED`, `EXECUTION_NOT_STARTED` (recovery found that the backend never executed the plan), `POLICY_EVALUATION_UNAVAILABLE` | `FAILED`, `STALE_PLAN`, `REJECTED_BY_ORCHESTRATOR` |
 | `EXPIRED` | Approval deadline passed | `APPROVAL_EXPIRED` |
 | `CANCELLED` | `CANCELLED_BY_REQUESTER` | `CANCELLED` |
 
@@ -646,7 +648,7 @@ provenance only: the exemption follows the resource inside the team, not the rep
 
 | Type | Values |
 |---|---|
-| RequestStatus | `RECEIVED`, `STAGE1_DENIED`, `PENDING_APPROVAL_STAGE1`, `SUBMITTED`, `PLAN_PROPOSED`, `PENDING_APPROVAL_STAGE2`, `PLAN_AUTHORIZED`, `PLAN_REJECTED`, `EVALUATION_ERROR`, `APPROVAL_EXPIRED`, `STALE_PLAN`, `REJECTED_BY_ORCHESTRATOR`, `COMPLETED`, `FAILED`. Terminal: STAGE1_DENIED, PLAN_REJECTED, APPROVAL_EXPIRED, STALE_PLAN, REJECTED_BY_ORCHESTRATOR, COMPLETED, FAILED. |
+| RequestStatus | `RECEIVED`, `STAGE1_DENIED`, `PENDING_APPROVAL_STAGE1`, `SUBMITTED`, `PLAN_PROPOSED`, `PENDING_APPROVAL_STAGE2`, `PLAN_AUTHORIZED`, `EXECUTING`, `RECOVERY_REQUIRED`, `PLAN_REJECTED`, `EVALUATION_ERROR`, `APPROVAL_EXPIRED`, `STALE_PLAN`, `REJECTED_BY_ORCHESTRATOR`, `COMPLETED`, `FAILED`. Terminal: STAGE1_DENIED, PLAN_REJECTED, APPROVAL_EXPIRED, STALE_PLAN, REJECTED_BY_ORCHESTRATOR, COMPLETED, FAILED. |
 | ApprovalStatus | `PENDING`, `APPROVED`, `REJECTED`, `EXPIRED`, `CANCELLED`, `SUPERSEDED` (the plan it was opened for was replaced) |
 | ApprovalVerdict | `APPROVE`, `REJECT` |
 | ApprovalEngine | `LEGACY`, `FLOWABLE` |

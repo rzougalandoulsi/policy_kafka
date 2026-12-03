@@ -23,6 +23,10 @@ public class GovernanceMetrics {
   private final AtomicLong workflowInstancesActive = new AtomicLong();
   private final AtomicLong workflowTimersPending = new AtomicLong();
   private final AtomicLong workflowDeadLetterJobs = new AtomicLong();
+  private final AtomicLong slotsHeld = new AtomicLong();
+  private final AtomicLong slotsInRecovery = new AtomicLong();
+  private final AtomicLong slotWaiters = new AtomicLong();
+  private final AtomicLong executionsUnknown = new AtomicLong();
 
   public GovernanceMetrics(MeterRegistry registry) {
     this.registry = registry;
@@ -39,6 +43,14 @@ public class GovernanceMetrics {
         .description("Running approval process instances").register(registry);
     Gauge.builder("governance.workflow.timers.pending", workflowTimersPending, AtomicLong::get)
         .description("Approval deadline timers waiting in the engine").register(registry);
+    Gauge.builder("governance.team.slots.held", slotsHeld, AtomicLong::get)
+        .description("Team execution slots held by an apply request").register(registry);
+    Gauge.builder("governance.team.slots.recovery", slotsInRecovery, AtomicLong::get)
+        .description("Team execution slots kept because an execution outcome is unknown; alert on > 0").register(registry);
+    Gauge.builder("governance.team.slots.waiters", slotWaiters, AtomicLong::get)
+        .description("Requests queued behind the owner of their team's execution slot").register(registry);
+    Gauge.builder("governance.execution.outcome.unknown", executionsUnknown, AtomicLong::get)
+        .description("Execution authorizations whose outcome is unknown; alert on > 0").register(registry);
     Gauge.builder("governance.workflow.jobs.deadletter", workflowDeadLetterJobs, AtomicLong::get)
         .description("Engine jobs that exhausted their retries (an approval deadline that could not be applied); alert on > 0").register(registry);
   }
@@ -57,6 +69,10 @@ public class GovernanceMetrics {
   public void workflowInstancesActive(long v) { workflowInstancesActive.set(v); }
   public void workflowTimersPending(long v) { workflowTimersPending.set(v); }
   public void workflowDeadLetterJobs(long v) { workflowDeadLetterJobs.set(v); }
+  public void slotsHeld(long v) { slotsHeld.set(v); }
+  public void slotsInRecovery(long v) { slotsInRecovery.set(v); }
+  public void slotWaiters(long v) { slotWaiters.set(v); }
+  public void executionsUnknown(long v) { executionsUnknown.set(v); }
 
   /** governance_shadow_findings_total{policyId,kind}: findings of policies in shadow mode (recorded, never blocking). */
   public void recordShadowFinding(String policyId, String kind) {

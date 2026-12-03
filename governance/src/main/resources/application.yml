@@ -85,6 +85,17 @@ governance:
     # How long the evidence of an approved case can still satisfy its requirements when the request is evaluated again
     # (the re-evaluation that follows the approval, and its retries). Past it, the policies ask for a new approval.
     approval-evidence-ttl: ${GOVERNANCE_APPROVAL_EVIDENCE_TTL:PT24H}
+  # Execution consistency (execution_authorization, team_execution_slot). Nothing here redispatches a command or frees a
+  # team slot because time passed: past these limits the outcome is treated as unknown and the backend is asked.
+  execution:
+    recovery-interval: ${GOVERNANCE_EXECUTION_RECOVERY_INTERVAL:30s}
+    # After the execution command's expiry, how long an acknowledgement may still arrive before the outcome is unknown.
+    acceptance-grace: PT1M
+    # How long an acknowledged execution may run without a reported outcome before the backend is asked.
+    execution-timeout: ${GOVERNANCE_EXECUTION_TIMEOUT:PT30M}
+    status-query-interval: PT1M
+    # No plan for a planning command within this time: the command is sent again.
+    planning-timeout: PT10M
   # Durable work queue (admission of API v2 submissions today). The sweep is what guarantees pick-up after a crash;
   # a claim that outlives its duration makes the item available to another worker.
   work:

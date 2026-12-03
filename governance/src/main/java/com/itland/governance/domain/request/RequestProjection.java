@@ -32,6 +32,8 @@ public record RequestProjection(Status status, String reasonCode) {
       case PLAN_PROPOSED -> new RequestProjection(Status.VALIDATING_PLAN, stored);
       case PENDING_APPROVAL_STAGE2 -> new RequestProjection(Status.PENDING_APPROVAL, or(stored, "PLAN_APPROVAL_REQUIRED"));
       case PLAN_AUTHORIZED -> new RequestProjection(Status.READY_FOR_EXECUTION, stored);
+      case EXECUTING -> new RequestProjection(Status.EXECUTING, stored);
+      case RECOVERY_REQUIRED -> new RequestProjection(Status.RECOVERY_REQUIRED, or(stored, "EXECUTION_OUTCOME_UNKNOWN"));
       case PLAN_REJECTED -> new RequestProjection(Status.REJECTED, or(stored, "POLICY_DENIED_PLAN"));
       case APPROVAL_EXPIRED -> new RequestProjection(Status.EXPIRED, or(stored, "APPROVAL_EXPIRED"));
       // Reached once the plan attempts are used up, or when the plan went stale while it waited for an approval.

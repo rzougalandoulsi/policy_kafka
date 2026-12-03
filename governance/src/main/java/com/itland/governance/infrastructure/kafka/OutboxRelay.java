@@ -34,6 +34,7 @@ public class OutboxRelay {
 
   private static final Logger log = LoggerFactory.getLogger(OutboxRelay.class);
 
+  private final com.itland.governance.infrastructure.persistence.ExecutionAuthorizationRepository authorizations;
   private final OutboxRepository outbox;
   private final KafkaProducer<String, Object> producer;
   private final Blocking blocking;
@@ -42,7 +43,9 @@ public class OutboxRelay {
   private final Clock clock;
 
   public OutboxRelay(OutboxRepository outbox, KafkaProducer<String, Object> producer, Blocking blocking, GovernanceProperties properties,
-                     GovernanceMetrics metrics, Clock clock) {
+                     GovernanceMetrics metrics, Clock clock,
+                     com.itland.governance.infrastructure.persistence.ExecutionAuthorizationRepository authorizations) {
+    this.authorizations = authorizations;
     this.outbox = outbox;
     this.producer = producer;
     this.blocking = blocking;
@@ -81,6 +84,7 @@ public class OutboxRelay {
           try {
             futures.get(i).get(30, TimeUnit.SECONDS);
             outbox.markPublished(m.id(), clock.instant());
+            authorizations.markPublished(m.id(), clock.instant()); // no-op unless the row carries an execution command
             metrics.recordOutboxSent(m.topic());
           } catch (Exception e) {
             Throwable cause = e.getCause() == null ? e : e.getCause();

@@ -83,6 +83,7 @@ public class ManifestEventHandler {
   private final int maxPlanAttempts;
   private final com.itland.governance.application.teams.TeamRegistrationService registrations;
   private final com.itland.governance.application.exceptions.GrantFreshnessGuard grantGuard;
+  private final com.itland.governance.application.execution.ExecutionCoordinator execution;
 
   public ManifestEventHandler(ManifestRequestRepository requests, ProposedPlanRepository plans, DecisionRepository decisions,
                               PolicyEvaluationService evaluation, ApprovalWorkflowService approvals, ManifestCommandPublisher publisher,
@@ -91,7 +92,9 @@ public class ManifestEventHandler {
                               com.itland.governance.application.usage.UsageProjector usageProjector,
                               com.itland.governance.configuration.GovernanceProperties properties,
                               com.itland.governance.application.teams.TeamRegistrationService registrations,
-                              com.itland.governance.application.exceptions.GrantFreshnessGuard grantGuard) {
+                              com.itland.governance.application.exceptions.GrantFreshnessGuard grantGuard,
+                              com.itland.governance.application.execution.ExecutionCoordinator execution) {
+    this.execution = execution;
     this.registrations = registrations;
     this.grantGuard = grantGuard;
     this.usageProjector = usageProjector;
@@ -135,8 +138,68 @@ public class ManifestEventHandler {
         yield terminal(request, event, stale ? RequestStatus.STALE_PLAN : RequestStatus.REJECTED_BY_ORCHESTRATOR, p.getReasonCode() + ": " + p.getMessage());
       }
       case TEAM_REGISTERED -> registrations.onRegistered(request, event);
-      // Contract version 2 event types are not handled until Governance sends version 2 commands (plan Phase 6).
+      case PLAN_STALE -> {
+        // The backend refused the execution command before dispatching anything: the state moved, the plan's validity
+        // passed, or a newer owner of the team slot was seen.
+        com.itland.platform.avro.PlanStalePayload p = (com.itland.platform.avro.PlanStalePayload) event.getPayload();
+        if (replannable(request, event)) yield replan(request, event, p.getReasonCode() + ": " + p.getMessage());
+        yield terminal(request, event, RequestStatus.STALE_PLAN, p.getReasonCode() + ": " + p.getMessage());
+      }
+      case EXECUTION_STARTED -> started(request, event);
+      case PLAN_STATUS -> planStatus(request, event);
       default -> Outcome.ignored("UNSUPPORTED_EVENT_TYPE");
+    };
+  }
+
+  /** The backend acknowledged the execution command: the request is EXECUTING and only a confirmed outcome ends it. */
+  private Outcome started(ManifestRequest request, ManifestEvent event) {
+    if (event.getPlanId() == null || !event.getPlanId().equals(request.planId())) return Outcome.ignored("PLAN_MISMATCH");
+    if (request.status() != RequestStatus.PLAN_AUTHORIZED && request.status() != RequestStatus.RECOVERY_REQUIRED) return Outcome.ignored("OUT_OF_ORDER");
+    if (!execution.acknowledged(event.getPlanId())) {
+      log.warn("EXECUTION_STARTED for plan {} of request {} without a live authorization; ignored", event.getPlanId(), request.id());
+      return Outcome.ignored("NO_AUTHORIZATION");
+    }
+    transition(request, RequestStatus.EXECUTING, "Execution started by the backend", event.getEventId(), null, null, null);
+    requests.reasonCode(request.id(), null);
+    requestPlans.mark(event.getPlanId(), RequestPlan.Status.EXECUTING, clock.instant());
+    execution.recovered(request);
+    return Outcome.ok("EXECUTING");
+  }
+
+  /**
+   * The backend's answer to a status query sent during recovery. A confirmed outcome ends the request like the outcome
+   * event would have; a running execution takes the request out of recovery; a plan the backend never executed, once
+   * the command can no longer be accepted, ends the request without execution. An answer that settles nothing leaves
+   * the request in recovery: the slot is kept and the query is repeated.
+   */
+  private Outcome planStatus(ManifestRequest request, ManifestEvent event) {
+    com.itland.platform.avro.PlanStatusPayload p = (com.itland.platform.avro.PlanStatusPayload) event.getPayload();
+    if (request.status() != RequestStatus.RECOVERY_REQUIRED || event.getPlanId() == null || !event.getPlanId().equals(request.planId())) {
+      return Outcome.ignored("NOT_IN_RECOVERY");
+    }
+    audit.record("system", "EXECUTION_STATUS_REPORTED", "manifest_request", request.id(), request.id(),
+        Map.of("planId", event.getPlanId(), "status", p.getStatus(), "eventId", event.getEventId()));
+    return switch (p.getStatus()) {
+      case "COMPLETED" -> terminal(request, event, RequestStatus.COMPLETED, "Recovered: the backend reports the plan completed");
+      case "FAILED" -> terminal(request, event, RequestStatus.FAILED, "Recovered: the backend reports the plan failed");
+      case "EXECUTING" -> {
+        execution.acknowledged(event.getPlanId());
+        transition(request, RequestStatus.EXECUTING, "Recovered: the backend is executing the plan", event.getEventId(), null, null, null);
+        requests.reasonCode(request.id(), null);
+        execution.recovered(request);
+        yield Outcome.ok("EXECUTING");
+      }
+      case "PROPOSED", "DISCARDED", "EXPIRED" -> {
+        // Never executed. The command's acceptance window is over (that is why the request is in recovery), so the
+        // backend will refuse it should it still arrive: closing the request cannot be overtaken by an execution.
+        if ("PROPOSED".equals(p.getStatus())) {
+          publisher.enqueueReject(request, event.getPlanId(), request.planDigest(), null, "AUTHORIZATION_EXPIRED", List.of());
+        }
+        Outcome outcome = terminal(request, event, RequestStatus.REJECTED_BY_ORCHESTRATOR, "Recovered: the backend never executed the plan (" + p.getStatus() + ")");
+        requests.reasonCode(request.id(), "EXECUTION_NOT_STARTED");
+        yield outcome;
+      }
+      default -> Outcome.ok("STILL_UNKNOWN");
     };
   }
 
@@ -157,6 +220,8 @@ public class ManifestEventHandler {
     int next = requestPlans.findByRequest(request.id()).size() + 1;
     requestPlans.mark(event.getPlanId(), RequestPlan.Status.STALE, now);
     reservations.release(request.id(), "STALE_PLAN");
+    // The request keeps the team slot: the replacement plan is requested under the same generation.
+    execution.settle(event.getPlanId(), com.itland.governance.domain.execution.ExecutionAuthorization.Status.INVALIDATED);
     ManifestRequest waiting = transition(request, RequestStatus.SUBMITTED, "Plan " + event.getPlanId() + " is stale (" + message + "); requesting attempt " + next,
         event.getEventId(), null, null, event.getStateVersion());
     requests.reasonCode(request.id(), "PLAN_STALE_REPLANNING");
@@ -171,6 +236,13 @@ public class ManifestEventHandler {
     requests.findById(event.getRequestId()).ifPresent(request -> {
       if (event.getPayload() instanceof PlanProposedPayload && !request.status().terminal()) {
         publisher.enqueueReject(request, event.getPlanId(), event.getPlanDigest(), null, "EVALUATION_ERROR", List.of());
+        if (RequestLifecycle.canTransition(request.status(), RequestStatus.FAILED)) {
+          // The plan was refused at the Orchestrator and nothing will evaluate it again: the request ends and the team is freed.
+          transition(request, RequestStatus.FAILED, "Policy evaluation unavailable: " + error, event.getEventId(), null, null, null);
+          requests.reasonCode(request.id(), "POLICY_EVALUATION_UNAVAILABLE");
+          requestPlans.mark(event.getPlanId(), RequestPlan.Status.DISCARDED, clock.instant());
+        }
+        execution.release(request, "EVALUATION_EXHAUSTED");
         audit.record("system", "STAGE2_EVALUATION_EXHAUSTED", "manifest_request", request.id(), request.id(), Map.of("error", error == null ? "" : error));
       }
     });
@@ -216,6 +288,11 @@ public class ManifestEventHandler {
     if (!plan.planDigest().equals(approval.planDigest())) {
       throw new IllegalStateException("Approval " + approval.id() + " does not refer to the request's current plan");
     }
+    // The slot was given back for the human wait. Without it nothing of this team may be evaluated for execution:
+    // the request queues behind the current owner and this step runs again when its turn comes.
+    if (!execution.acquireForRevalidation(request, approval.id(), actor)) {
+      return finished(Outcome.ok("WAITING_FOR_TEAM_SLOT"));
+    }
     Optional<Long> latest = plans.latestStateVersion(request.teamId(), request.repositoryId(), request.environment());
     if (latest.isPresent() && latest.get() > plan.stateVersion()) {
       Instant now = clock.instant();
@@ -239,6 +316,7 @@ public class ManifestEventHandler {
         return finished(Outcome.ok("REPLANNED"));
       }
       transition(request, RequestStatus.STALE_PLAN, message + "; resubmit to replan", null, null, null, null);
+      execution.release(request, "STALE_PLAN");
       audit.record(actor, "APPROVAL_RELEASE_STALE", "manifest_request", request.id(), request.id(), details);
       return finished(Outcome.ok("STALE_PLAN"));
     }
@@ -253,6 +331,7 @@ public class ManifestEventHandler {
     requests.reasonCode(request.id(), "POLICY_EVALUATION_UNAVAILABLE");
     publisher.enqueueReject(request, approval.planId(), approval.planDigest(), null, "EVALUATION_ERROR", List.of());
     requestPlans.mark(approval.planId(), RequestPlan.Status.DISCARDED, clock.instant());
+    execution.release(request, "REVALIDATION_EXHAUSTED");
     audit.record("system", "APPROVAL_REVALIDATION_EXHAUSTED", "manifest_request", request.id(), request.id(),
         Map.of("approvalId", approval.id(), "error", error == null ? "" : error));
   }
@@ -304,6 +383,7 @@ public class ManifestEventHandler {
       transition(request, RequestStatus.PLAN_REJECTED, "Plan integrity check failed", event.getEventId(), event.getPlanId(), event.getPlanDigest(), event.getStateVersion());
       requests.reasonCode(request.id(), "PLAN_INTEGRITY_FAILED");
       publisher.enqueueReject(request, event.getPlanId(), event.getPlanDigest(), null, "DIGEST_MISMATCH", List.of());
+      execution.release(request, "PLAN_INTEGRITY_FAILED");
       return finished(Outcome.ok("INTEGRITY_REJECTED"));
     }
     ProposedPlan plan = new ProposedPlan(event.getPlanId(), request.id(), event.getPlanDigest(), payload.getManifestDigest(),
@@ -371,6 +451,14 @@ public class ManifestEventHandler {
     if (stale.isPresent()) {
       throw new RetryableException("Grant " + stale.get() + " changed during the evaluation of plan " + plan.planId());
     }
+    // So does configuration the decision read (team profile, limits, parameters, approver settings, release) when it
+    // changed since: the team row is locked here, so a writer either committed before and is seen, or waits.
+    if (!proposed.dryRun() && decision.type() == DecisionType.ALLOW) {
+      java.util.Optional<String> changed = evaluation.configurationChangedSince(decision, proposed);
+      if (changed.isPresent()) {
+        throw new RetryableException(changed.get() + " changed during the evaluation of plan " + plan.planId());
+      }
+    }
     requests.reasonCode(proposed.id(), null);
     decisions.insert(decision);
     audit.record("system", "STAGE2_DECISION", "manifest_request", proposed.id(), proposed.id(),
@@ -386,16 +474,21 @@ public class ManifestEventHandler {
     }
     switch (decision.type()) {
       case ALLOW -> {
+        if (execution.authorize(proposed, plan, decision).isEmpty()) {
+          // The backend would refuse the plan (its validity passed while it was evaluated or approved): no authorization
+          // is issued and a new plan is requested, under the slot the request already holds.
+          return replanExpired(proposed, plan, decision);
+        }
         transition(proposed, RequestStatus.PLAN_AUTHORIZED, step.afterApproval() ? "Approved; plan authorized" : "Stage 2 allowed", eventId, null, null, null);
         requestPlans.mark(plan.planId(), RequestPlan.Status.DISPATCHED, clock.instant());
         reservations.reserve(proposed, plan, decision.id());
-        publisher.enqueueAuthorize(proposed, plan, decision.id());
         return Outcome.ok("AUTHORIZED");
       }
       case DENY -> {
         transition(proposed, RequestStatus.PLAN_REJECTED, (step.afterApproval() ? "Denied on re-evaluation after approval: " : "Denied by policy: ") + decision.blockingViolations().stream().map(v -> v.policyId()).distinct().toList(), eventId, null, null, null);
         publisher.enqueueReject(proposed, plan.planId(), plan.planDigest(), decision.id(), "POLICY_DENIED", decision.blockingViolations());
         requestPlans.mark(plan.planId(), RequestPlan.Status.DISCARDED, clock.instant());
+        execution.release(proposed, "PLAN_REJECTED");
         return Outcome.ok("REJECTED");
       }
       case REQUIRE_APPROVAL -> {
@@ -406,10 +499,31 @@ public class ManifestEventHandler {
           transition(proposed, RequestStatus.PENDING_APPROVAL_STAGE2, "Approval required: " + decision.enforcedApprovals().stream().map(a -> a.policyId()).distinct().toList(), eventId, null, null, null);
         }
         approvals.open(proposed, decision, GovernanceStage.ACTION_PLAN, plan);
+        // Humans may take days: the team is not blocked meanwhile. The slot is taken again after the approval.
+        execution.release(proposed, "PENDING_APPROVAL");
         return Outcome.ok("PENDING_APPROVAL");
       }
       default -> throw new IllegalStateException("Unexpected decision type " + decision.type());
     }
+  }
+
+  private Outcome replanExpired(ManifestRequest proposed, ProposedPlan plan, GovernanceDecision decision) {
+    Instant now = clock.instant();
+    requestPlans.mark(plan.planId(), RequestPlan.Status.EXPIRED, now);
+    publisher.enqueueReject(proposed, plan.planId(), plan.planDigest(), decision.id(), "PLAN_EXPIRED", List.of());
+    int attempts = requestPlans.findByRequest(proposed.id()).size();
+    if (attempts >= maxPlanAttempts) {
+      transition(proposed, RequestStatus.STALE_PLAN, "Plan " + plan.planId() + " expired before it could be authorized; resubmit to replan", null, null, null, null);
+      execution.release(proposed, "STALE_PLAN");
+      return Outcome.ok("STALE_PLAN");
+    }
+    ManifestRequest waiting = transition(proposed, RequestStatus.SUBMITTED, "Plan " + plan.planId() + " expired before it could be authorized; requesting attempt "
+        + (attempts + 1), null, null, null, null);
+    requests.reasonCode(proposed.id(), "PLAN_STALE_REPLANNING");
+    String outboxId = publisher.enqueueSubmit(waiting);
+    audit.record("system", "REQUEST_REPLANNED", "manifest_request", proposed.id(), proposed.id(),
+        Map.of("stalePlanId", plan.planId(), "attempt", attempts + 1, "outboxId", outboxId, "reason", "PLAN_EXPIRED"));
+    return Outcome.ok("REPLANNED");
   }
 
   private UsageFingerprint fingerprint(ManifestRequest request, ProposedPlan plan) {
@@ -468,6 +582,11 @@ public class ManifestEventHandler {
     }
     approvals.cancel(request.id(), "Request ended: " + target);
     reservations.release(request.id(), target.name());
+    execution.settle(event.getPlanId() == null ? request.planId() : event.getPlanId(), target == RequestStatus.COMPLETED || target == RequestStatus.FAILED
+        ? com.itland.governance.domain.execution.ExecutionAuthorization.Status.COMPLETED
+        : com.itland.governance.domain.execution.ExecutionAuthorization.Status.INVALIDATED);
+    // A confirmed outcome (or a plan the backend confirms it never executed) frees the team for its next request.
+    execution.release(request, target.name());
     if (target == RequestStatus.COMPLETED || target == RequestStatus.FAILED) {
       // The confirmed state (teams.repo.manifest) carries topic names only; remember the partitions this manifest declared.
       usage.recordDeclaredPartitions(request.teamId(), request.repositoryId(), request.environment(), UsageMath.declaredPartitions(request.manifest()), clock.instant());

@@ -58,8 +58,11 @@ Only `User:governance` may write `requests.manifest`; only `User:orchestrator` m
 
 Version 2 extends both envelopes and payloads without renaming or removing anything; a version 1 record is still read
 by the new schemas (`SchemaCompatibilityTest`). A sender marks a version 2 message with `contractVersion = 2`. The
-Orchestrator answers a version 1 command exactly as before and a version 2 command as described here. Governance still
-sends version 1 until the request core is rebuilt (ADR 0012, plan Phase 2); the orchestrator simulator serves both.
+Orchestrator answers a version 1 command exactly as before and a version 2 command as described here. Governance sends
+version 2 for every command since the execution consistency work (plan Phase 6): plans therefore carry update
+actions, facts, the state token and the version 2 digest, an authorized plan is acknowledged with
+`EXECUTION_STARTED`, a stale one is refused with `PLAN_STALE`, and `GET_PLAN_STATUS` is used for recovery. The
+orchestrator simulator still serves both versions.
 
 ### Envelope
 `ManifestCommand` and `ManifestEvent` gain `contractVersion` (default 1), `producerId`, `causationId` (the message this

@@ -10,6 +10,10 @@ public enum RequestStatus {
   PLAN_PROPOSED,
   PENDING_APPROVAL_STAGE2,
   PLAN_AUTHORIZED,
+  /** The backend confirmed that it started executing the authorized plan. */
+  EXECUTING,
+  /** An execution command was dispatched and its outcome is not known; the team slot is kept until the backend answers. */
+  RECOVERY_REQUIRED,
   PLAN_REJECTED,
   EVALUATION_ERROR,
   APPROVAL_EXPIRED,
