@@ -4,13 +4,7 @@ import com.itland.governance.application.audit.AuditService;
 import com.itland.governance.domain.team.TeamConfiguration;
 import com.itland.governance.domain.team.TeamGovernance;
 import com.itland.governance.domain.team.TeamConfigurationChange;
-import com.itland.governance.domain.usage.QuotaReservation;
-import com.itland.governance.domain.usage.RepositoryUsage;
-import com.itland.governance.domain.usage.UsageCounts;
-import com.itland.governance.application.usage.UsageMath;
 import com.itland.governance.infrastructure.persistence.PolicyConfigurationRepository;
-import com.itland.governance.infrastructure.persistence.QuotaReservationRepository;
-import com.itland.governance.infrastructure.persistence.RepositoryUsageRepository;
 import com.itland.governance.infrastructure.persistence.TeamConfigurationRepository;
 import org.springframework.stereotype.Service;
 
@@ -51,24 +45,28 @@ public class TeamConfigurationService {
 
   public record ReservationView(String id, String environment, String requestId, String planId, Map<String, Long> deltas, Instant createdAt, Instant expiresAt) {}
 
+  /**
+   * The team's usage per environment as the Orchestrator last reported it with a plan of the team: the figures after
+   * the plan when its request completed, the figures before it otherwise. Evidence kept with the plans, not a live
+   * state: {@code asOfByEnvironment} says when each was reported. Governance holds no reservations and no per-repository
+   * state any more, so those two lists are always empty (kept for the clients of the earlier shape).
+   */
   public record TeamUsage(String teamId, Map<String, Map<String, Long>> currentByEnvironment, Map<String, Map<String, Long>> reservedByEnvironment,
-                          List<RepositoryUsageView> repositories, List<ReservationView> reservations) {}
+                          List<RepositoryUsageView> repositories, List<ReservationView> reservations, Map<String, Instant> asOfByEnvironment) {}
 
   private final TeamConfigurationRepository repository;
   private final PolicyConfigurationRepository configurations;
-  private final RepositoryUsageRepository usage;
-  private final QuotaReservationRepository reservations;
+  private final com.itland.governance.infrastructure.persistence.ProposedPlanRepository plans;
   private final AuditService audit;
   private final Clock clock;
   private final TeamGovernanceService governance;
 
-  public TeamConfigurationService(TeamConfigurationRepository repository, PolicyConfigurationRepository configurations, RepositoryUsageRepository usage,
-                                  QuotaReservationRepository reservations, AuditService audit, Clock clock, TeamGovernanceService governance) {
+  public TeamConfigurationService(TeamConfigurationRepository repository, PolicyConfigurationRepository configurations,
+                                  com.itland.governance.infrastructure.persistence.ProposedPlanRepository plans, AuditService audit, Clock clock, TeamGovernanceService governance) {
     this.governance = governance;
     this.repository = repository;
     this.configurations = configurations;
-    this.usage = usage;
-    this.reservations = reservations;
+    this.plans = plans;
     this.audit = audit;
     this.clock = clock;
   }
@@ -137,23 +135,18 @@ public class TeamConfigurationService {
   }
 
   public TeamUsage usage(String teamId) {
-    Instant now = clock.instant();
     Map<String, Map<String, Long>> currentByEnv = new TreeMap<>();
-    List<RepositoryUsageView> repos = new ArrayList<>();
-    for (RepositoryUsage u : usage.findByTeam(teamId)) {
-      UsageCounts counts = UsageMath.countsOf(u);
-      repos.add(new RepositoryUsageView(u.repositoryId(), u.environment(), u.stateVersion(), counts.sorted(), u.topics(), u.identityPools(), u.rbacBindings(), u.snapshotAt()));
-      UsageCounts sum = new UsageCounts(currentByEnv.getOrDefault(u.environment(), Map.of())).plus(counts);
-      currentByEnv.put(u.environment(), sum.sorted());
+    Map<String, Instant> asOf = new TreeMap<>();
+    for (com.itland.governance.infrastructure.persistence.ProposedPlanRepository.ReportedUsage reported : plans.latestReportedUsage(teamId)) {
+      Map<String, Long> counts = new TreeMap<>();
+      reported.usage().forEach((metric, figures) -> {
+        String key = com.itland.governance.domain.team.TeamGovernance.METRIC_KEYS.getOrDefault(metric, metric);
+        if (figures instanceof Map<?, ?> f && f.get(reported.executed() ? "after" : "before") instanceof Number n) counts.put(key, n.longValue());
+      });
+      currentByEnv.put(reported.environment(), counts);
+      asOf.put(reported.environment(), reported.reportedAt());
     }
-    Map<String, Map<String, Long>> reservedByEnv = new TreeMap<>();
-    List<ReservationView> open = new ArrayList<>();
-    for (QuotaReservation r : reservations.findOpenByTeam(teamId, now)) {
-      open.add(new ReservationView(r.id(), r.environment(), r.requestId(), r.planId(), r.deltas().sorted(), r.createdAt(), r.expiresAt()));
-      UsageCounts sum = new UsageCounts(reservedByEnv.getOrDefault(r.environment(), Map.of())).plus(r.deltas());
-      reservedByEnv.put(r.environment(), sum.sorted());
-    }
-    return new TeamUsage(teamId, currentByEnv, reservedByEnv, repos, open);
+    return new TeamUsage(teamId, currentByEnv, Map.of(), List.of(), List.of(), asOf);
   }
 
   static TeamConfiguration validate(String teamId, UpsertCommand c, String actor) {

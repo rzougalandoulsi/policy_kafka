@@ -141,7 +141,7 @@ export function TeamDetailPage() {
         <Card>
           <CardHeader
             title="Capacity"
-            description="Confirmed usage (from the Orchestrator's confirmed state), capacity reserved by authorised plans still in flight, and the headroom left under each quota."
+            description="Usage as the Orchestrator last reported it with a plan of the team, and the headroom left under each quota. It is not a live figure."
           />
           {usage.isPending ? (
             <Spinner label="Loading usage" className="px-5 py-6" />

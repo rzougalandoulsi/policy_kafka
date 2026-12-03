@@ -2,7 +2,6 @@ package com.itland.governance.application.approvals.workflow;
 
 import com.itland.governance.application.approvals.ApprovalEvidenceService;
 import com.itland.governance.application.audit.AuditService;
-import com.itland.governance.application.usage.QuotaReservationService;
 import com.itland.governance.domain.approval.ApprovalCase;
 import com.itland.governance.domain.approval.ApprovalStatus;
 import com.itland.governance.domain.decision.GovernanceStage;
@@ -47,21 +46,19 @@ public class ApprovalOutcomes {
   private final ApprovalEvidenceService evidence;
   private final WorkItemRepository work;
   private final ManifestCommandPublisher publisher;
-  private final QuotaReservationService reservations;
   private final AuditService audit;
   private final GovernanceMetrics metrics;
   private final Clock clock;
 
   public ApprovalOutcomes(ApprovalRepository approvals, ManifestRequestRepository requests, RequestPlanRepository requestPlans,
                           ApprovalEvidenceService evidence, WorkItemRepository work, ManifestCommandPublisher publisher,
-                          QuotaReservationService reservations, AuditService audit, GovernanceMetrics metrics, Clock clock) {
+                          AuditService audit, GovernanceMetrics metrics, Clock clock) {
     this.approvals = approvals;
     this.requests = requests;
     this.requestPlans = requestPlans;
     this.evidence = evidence;
     this.work = work;
     this.publisher = publisher;
-    this.reservations = reservations;
     this.audit = audit;
     this.metrics = metrics;
     this.clock = clock;
@@ -101,7 +98,7 @@ public class ApprovalOutcomes {
     audit.record(actor, "APPROVAL_REJECTED_RELEASE", "manifest_request", request.id(), request.id(), details);
   }
 
-  /** The deadline passed: APPROVAL_EXPIRED, REJECT_PLAN for stage 2, reservations released. */
+  /** The deadline passed: APPROVAL_EXPIRED, REJECT_PLAN for stage 2. */
   public void expired(String approvalId) {
     ApprovalCase approval = pending(approvalId);
     if (approval == null) {
@@ -111,7 +108,6 @@ public class ApprovalOutcomes {
     resolve(approval, ApprovalStatus.EXPIRED, "Expired at " + approval.deadlineAt());
     ManifestRequest request = requests.findById(approval.requestId()).orElseThrow();
     String outboxId = close(approval, request, RequestStatus.APPROVAL_EXPIRED, "Approval " + approvalId + " expired", "APPROVAL_EXPIRED");
-    reservations.release(request.id(), "APPROVAL_EXPIRED");
     Map<String, Object> details = details(approval);
     if (outboxId != null) details.put("outboxId", outboxId);
     audit.record("system", "APPROVAL_EXPIRED", "approval_case", approvalId, approval.requestId(), details);

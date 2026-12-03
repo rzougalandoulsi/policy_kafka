@@ -58,7 +58,6 @@ import static org.awaitility.Awaitility.await;
     "governance.kafka.response-topic=response.manifest.release-mode",
     "governance.kafka.consumer-group=governance-release-mode",
     "governance.kafka.consumer-enabled=false",
-    "governance.kafka.usage-consumer-enabled=false",
     "governance.outbox.poll-interval=200ms",
     "logging.structured.format.console=",
     "spring.security.oauth2.resourceserver.jwt.issuer-uri=https://test-issuer"})

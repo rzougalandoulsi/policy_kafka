@@ -14,12 +14,7 @@ signing:
 governance:
   oidc:
     issuerUri: https://idp-dev.example.com/realms/platform         # [A]
-  config:
-    governance:
-      usage:
-        require-fresh-snapshot: true
-      workflow:
-        engine: flowable                                             # approval engine (ADR 0011): flowable | shadow | legacy
+  config: {}
 route:
   host: governance-dev.apps.example.com                            # [A]
 networkPolicy:

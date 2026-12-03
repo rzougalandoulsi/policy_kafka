@@ -30,8 +30,6 @@ step by step, Artifactory layout, re-runs), `deploy/helm/governance/README.md` (
 | `governance_workflow_instances_active`, `governance_workflow_timers_pending` | running approval processes and their deadline timers |
 | `governance_workflow_jobs_deadletter` | engine jobs that exhausted their retries (a deadline whose effects failed): alert on > 0, see "Approval workflow operations" |
 | `governance_shadow_findings_total{policyId,kind}` | what a shadow-mode policy would have denied / sent to approval; the soak evidence before flipping it to enforce |
-| `governance_usage_snapshots_total{outcome}` / `governance_usage_stale_total` | confirmed-state records consumed from `teams.repo.manifest` / stage 2 evaluations deferred because the snapshot lagged the plan (alert when `stale` keeps rising: the usage consumer is behind or the topic is unreadable) |
-| `governance_quota_reservations_open`, `governance_quota_reservations_total{outcome}` | capacity held by authorised plans still in flight; `EXPIRED` rising means plans are authorised but never reported back |
 | `kafka_consumer_fetch_manager_records_lag_max` | consumer lag on `response.manifest` |
 
 ## Diagnosing a request
@@ -50,8 +48,9 @@ step by step, Artifactory layout, re-runs), `deploy/helm/governance/README.md` (
 | Commands of one team stop leaving | an earlier command of the team is still `PENDING` (being retried); commands leave in `aggregate_sequence` order per team. A `BLOCKED` command holds back the later commands of its own request only | `SELECT id, request_id, status, attempts, last_error FROM kafka_outbox WHERE aggregate_key = '<team>' AND status IN ('PENDING','BLOCKED') ORDER BY aggregate_sequence`; fix Kafka, then set the row back to `PENDING` (or `CANCELLED` when it must not be sent) |
 | Dead letter `MESSAGE_ID_REUSED` | an event id arrived again with another content (contract violation by the producer); the first copy stays authoritative | compare the dead letter (`error` holds the second copy) with `kafka_inbox.payload`; report to the Orchestrator team; resolve the dead letter |
 | Inbox row `QUARANTINED` | the work item of the event used up its attempts (dead letter `HANDLER_EXHAUSTED`) | `last_error` on `kafka_inbox` and `governance_work_item`; a pending plan was refused at the Orchestrator (`REJECT_PLAN`), resubmit |
-| Stage 2 `EVALUATION_ERROR` "Usage snapshot ... older than the plan" | Governance has not consumed the confirmed state the plan was computed against (`teams.repo.manifest` lag, missing read ACL, consumer disabled) | check the usage consumer logs/lag, `governance_usage_snapshots_total`; the work item retries by itself; `GOVERNANCE_USAGE_REQUIRE_FRESH_SNAPSHOT=false` disables the guard (quotas may then undercount) |
-| `TEAM_QUOTA_EXCEEDED` although the team "has room" | reservations of in-flight plans count; or confirmed usage includes another repository of the team | `GET /api/v1/admin/teams/{id}/usage` (capacity per environment, repositories, open reservations) |
+| `TEAM_QUOTA_EXCEEDED` although the team "has room" | the figures are the Orchestrator's, team-wide in the environment, and a removal is not credited before it is confirmed (`executionPeak`) | the finding's details carry `before`, `after`, `executionPeak` and the limit; `GET /api/v1/admin/teams/{id}/usage` shows what was last reported |
+| Request `PLAN_REJECTED` with `TEAM_QUOTA_EXCEEDED` or an ownership finding right after a 202/200 submission | these are decided at the plan stage since Governance keeps no usage of its own | expected; a dry run shows them before applying |
+| Stage 2 `ERROR` "missing usage:<METRIC>" | the plan's facts carry no usage for a metric that has a limit | the Orchestrator must report every limited metric; the evaluation is retried, never treated as unlimited |
 | 409 `TEAM_CONFIGURATION_EXTERNAL` on a team edit | the team is owned by an external registry | edit the registry, or save with `source=governance` to take ownership (audited) |
 | Request `SUBMITTED` or `PENDING_APPROVAL_STAGE2` with reason code `WAITING_FOR_TEAM_SLOT` | another apply request of the team holds the execution slot | nothing to do: it resumes when the owner reaches a confirmed outcome. Owner in `team_execution_slot`; if the owner is in `RECOVERY_REQUIRED`, see "Execution recovery" |
 | Request `RECOVERY_REQUIRED` | the execution command got no acknowledgement in time, or the execution no outcome | "Execution recovery" |
@@ -264,7 +263,7 @@ approved case is the `REVALIDATE_APPROVAL` work item (`governance_work_item`).
 - **Stuck after approval.** `SELECT id, status, attempt_count, last_error_code FROM governance_work_item WHERE work_type = 'REVALIDATE_APPROVAL' AND status <> 'DONE'`.
   `READY` with a rising attempt count is retrying; `BLOCKED` means the budget was spent and the request was failed.
 - **Dead-letter job** (`governance_workflow_jobs_deadletter > 0`): a deadline whose effects (request transition,
-  REJECT_PLAN outbox row, reservation release) failed three times. The Orchestrator still holds the plan. Fix the
+  REJECT_PLAN outbox row) failed three times. The Orchestrator still holds the plan. Fix the
   cause (OPA is not involved in expiry; look for database errors in the `gov-workflow-*` thread logs), then move the
   job back: from a JVM with the engine, `managementService.createDeadLetterJobQuery().list()` and
   `managementService.moveDeadLetterJobToExecutableJob(jobId, 3)`; or, as a last resort, cancel the approval through

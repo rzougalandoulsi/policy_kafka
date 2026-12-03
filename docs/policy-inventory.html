@@ -496,7 +496,7 @@
     {
      "file": "bundles/manifests/manifests.rego",
      "kind": "violation",
-     "line": 24
+     "line": 26
     }
    ],
    "policyId": "REPOSITORY_OWNED_BY_OTHER_TEAM",
@@ -509,12 +509,17 @@
    "severity": "DENY",
    "shadowable": true,
    "stages": [
-    "MANIFEST"
+    "MANIFEST",
+    "ACTION_PLAN"
    ],
    "tests": [
     {
      "file": "tests/manifests_test.rego",
      "test": "test_repository_owned_by_another_team"
+    },
+    {
+     "file": "tests/manifests_test.rego",
+     "test": "test_repository_owned_by_another_team_is_refused_at_the_plan_stage"
     }
    ]
   },
@@ -535,7 +540,7 @@
     {
      "file": "bundles/manifests/manifests.rego",
      "kind": "violation",
-     "line": 10
+     "line": 12
     }
    ],
    "policyId": "RESOURCE_OWNED_BY_OTHER_REPOSITORY",
@@ -1528,7 +1533,7 @@
   "fixtures": 10,
   "hardDenies": 2,
   "policies": 21,
-  "tests": 90,
+  "tests": 91,
   "withoutLocation": []
  },
  "testFiles": [
@@ -1617,7 +1622,8 @@
     "test_own_or_unrelated_resources_are_fine",
     "test_created_resource_owned_elsewhere_at_plan_stage",
     "test_declared_pool_owned_elsewhere",
-    "test_repository_owned_by_another_team"
+    "test_repository_owned_by_another_team",
+    "test_repository_owned_by_another_team_is_refused_at_the_plan_stage"
    ]
   },
   {

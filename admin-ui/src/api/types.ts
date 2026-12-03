@@ -359,7 +359,11 @@ export interface TeamConfigurationChange {
 export interface TeamUsage {
   teamId: string;
   currentByEnvironment: Record<string, Partial<Record<QuotaKey, number>>>;
+  /** Always empty: Governance holds no reservations any more. */
   reservedByEnvironment: Record<string, Partial<Record<QuotaKey, number>>>;
+  /** When the Orchestrator reported the figures of each environment (with the team's latest plan there). */
+  asOfByEnvironment?: Record<string, string>;
+  /** Always empty: Governance keeps no per-repository state any more. */
   repositories: Array<{
     repositoryId: string;
     environment: string;

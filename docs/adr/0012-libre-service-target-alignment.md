@@ -44,7 +44,13 @@ edited accordingly.
 ## Consequences
 - **ADR 0010 is superseded.** Governance stops consuming `teams.repo.manifest`; `repository_usage`,
   `quota_reservation` and the usage classes are removed once the plan response carries usage facts and the team
-  execution slot exists (Phase 6). Until then they stay in place.
+  execution slot exists (Phase 6). Until then they stay in place. Done on 2026-12-03, with the consequence chosen by
+  the user that the quota, repository ownership and resource conflict checks are decided at the plan stage (no
+  context query at admission): a submission is no longer refused synchronously for them. The tables themselves are
+  dropped with the other superseded tables in Phase 7.
+- **Status names.** The internal status names stay until `/api/v1` is retired (user decision of 2026-12-03); `/api/v2`
+  already answers with the target names through the projection. Two statuses were added, `EXECUTING` and
+  `RECOVERY_REQUIRED`.
 - **ADR 0005** (environment-scoped confirmed state): `repository_state` goes with the usage snapshot; freshness is the
   Orchestrator's state token.
 - **ADR 0009**: team configuration becomes normalised tables with a revision; `team_configuration_history` is replaced

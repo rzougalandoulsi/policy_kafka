@@ -27,7 +27,7 @@ Orchestrator verifies decisionId + planId + digest + stateVersion → releases A
 client ──GET /api/v1/requests/{id}──▶ Governance
 ```
 
-Exactly two topics carry the Governance↔Orchestrator protocol: `requests.manifest` (commands) and `response.manifest` (events). Governance additionally reads the Orchestrator's confirmed state from `teams.repo.manifest` to project team usage for quotas (never writes it). See `docs/kafka-contract.md`.
+Exactly two topics carry the Governance↔Orchestrator protocol: `requests.manifest` (commands) and `response.manifest` (events). Team usage, repository ownership and resource owners reach Governance as facts of each proposed plan; it keeps no copy of the resource state. See `docs/kafka-contract.md`.
 
 ## Build and test
 

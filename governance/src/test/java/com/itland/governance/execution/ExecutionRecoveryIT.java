@@ -53,7 +53,6 @@ import static org.awaitility.Awaitility.await;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
     "governance.kafka.consumer-enabled=false",
-    "governance.kafka.usage-consumer-enabled=false",
     "governance.outbox.poll-interval=1h",
     "governance.opa.max-retries=0",
     "governance.opa.revision-check-interval=1h",

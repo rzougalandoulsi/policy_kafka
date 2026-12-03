@@ -5,6 +5,8 @@ import data.governance.manifests.lib as h
 # Manifest governance: repository ownership and cross-repository resource conflicts (input contract 3.0).
 # facts.resourceOwners maps "TYPE:name" to the repository that owns the resource in the confirmed state of the
 # environment; facts.ownership says which team owns the repository. Only resources this request introduces are checked.
+# Both facts are the Orchestrator's and arrive with the plan, so these rules decide at ACTION_PLAN; they also run at
+# MANIFEST and decide there whenever the facts are already present.
 
 # RESOURCE_OWNED_BY_OTHER_REPOSITORY
 violations contains h.finding(object.union(h.declared(rtype, name), {
@@ -31,7 +33,6 @@ violations contains h.finding({
 	"message": sprintf("repository '%s' has confirmed state under another team; team '%s' cannot manage it", [input.request.repositoryId, h.team_id]),
 	"details": {"resourceName": input.request.repositoryId, "ownerTeamId": owner},
 }) if {
-	h.stage_manifest
 	owner := object.get(input.facts, ["ownership", "ownerTeamId"], null)
 	owner != null
 	owner != h.team_id
@@ -72,5 +73,5 @@ missing_context := set()
 
 catalog := [
 	{"policyId": "RESOURCE_OWNED_BY_OTHER_REPOSITORY", "bundle": "manifests", "kind": "VIOLATION", "section": "manifests", "severity": "DENY", "bypassable": true, "stages": ["MANIFEST", "ACTION_PLAN"], "resourceType": "TOPIC", "semanticsVersion": "1", "constraintKey": "RESOURCE_OWNER", "acceptedGrantKinds": ["PRINCIPAL_EXCEPTION"], "legacyComparisonStrategy": "NOT_EXEMPTABLE", "evaluationScope": "RESOURCE", "description": "A topic or identity pool already owned by another repository (confirmed state) cannot be declared again."},
-	{"policyId": "REPOSITORY_OWNED_BY_OTHER_TEAM", "bundle": "manifests", "kind": "VIOLATION", "section": "manifests", "severity": "DENY", "bypassable": true, "stages": ["MANIFEST"], "resourceType": "REPOSITORY", "semanticsVersion": "1", "constraintKey": "REPOSITORY_OWNER", "acceptedGrantKinds": ["PRINCIPAL_EXCEPTION"], "legacyComparisonStrategy": "NOT_EXEMPTABLE", "evaluationScope": "REPOSITORY", "description": "A repository id whose confirmed state belongs to another team cannot be managed by this team."},
+	{"policyId": "REPOSITORY_OWNED_BY_OTHER_TEAM", "bundle": "manifests", "kind": "VIOLATION", "section": "manifests", "severity": "DENY", "bypassable": true, "stages": ["MANIFEST", "ACTION_PLAN"], "resourceType": "REPOSITORY", "semanticsVersion": "1", "constraintKey": "REPOSITORY_OWNER", "acceptedGrantKinds": ["PRINCIPAL_EXCEPTION"], "legacyComparisonStrategy": "NOT_EXEMPTABLE", "evaluationScope": "REPOSITORY", "description": "A repository id whose confirmed state belongs to another team cannot be managed by this team."},
 ]

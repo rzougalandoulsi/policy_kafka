@@ -56,6 +56,7 @@ final class PlanFactsMapper {
       usage.put(metric, entry);
     });
     out.put("usage", usage);
+    out.put("resourceOwners", new TreeMap<>(facts.getResourceOwners()));
     return out;
   }
 }

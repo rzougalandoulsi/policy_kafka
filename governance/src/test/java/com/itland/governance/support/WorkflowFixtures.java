@@ -47,7 +47,6 @@ public final class WorkflowFixtures {
 
   public static final String[] PROPERTIES = {
       "governance.kafka.consumer-enabled=false",
-      "governance.kafka.usage-consumer-enabled=false",
       "governance.outbox.poll-interval=1h",
       "governance.opa.max-retries=0",
       "governance.opa.revision-check-interval=1h",

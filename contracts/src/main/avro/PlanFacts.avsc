@@ -163,7 +163,10 @@
         },
         "doc": "Keyed by metric, e.g. TOPIC_PARTITIONS.",
         "default": {}
-      }
+      },
+      {"name": "resourceOwners", "type": {"type": "map", "values": "string"},
+       "doc": "For resources this plan creates that another repository already holds in the environment: \"TYPE:name\" -> the owning repository id, or teamId/repositoryId when it belongs to another team.",
+       "default": {}}
     ]
   }
 ]

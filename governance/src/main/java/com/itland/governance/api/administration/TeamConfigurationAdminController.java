@@ -85,7 +85,7 @@ public class TeamConfigurationAdminController {
   }
 
   @GetMapping("/{teamId}/usage")
-  @Operation(summary = "Confirmed usage per repository and environment, plus open quota reservations")
+  @Operation(summary = "Usage per environment as the Orchestrator last reported it with a plan of the team")
   public Mono<TeamConfigurationService.TeamUsage> usage(Authentication auth, @PathVariable String teamId) {
     authorization.requireAuditor(callers.of(auth));
     return blocking.call(() -> service.usage(teamId));

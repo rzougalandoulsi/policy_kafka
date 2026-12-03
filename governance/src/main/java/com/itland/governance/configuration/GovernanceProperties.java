@@ -13,8 +13,7 @@ public record GovernanceProperties(
     Security security,
     @DefaultValue Workflow workflow,
     @DefaultValue Outbox outbox,
-    @DefaultValue Inbox inbox,
-    @DefaultValue Usage usage) {
+    @DefaultValue Inbox inbox) {
 
   public record Kafka(
       String bootstrapServers,
@@ -27,11 +26,7 @@ public record GovernanceProperties(
       @DefaultValue("") String securityProtocol,
       @DefaultValue("") String saslMechanism,
       @DefaultValue("") String saslJaasConfig,
-      @DefaultValue("") String schemaRegistryAuth,
-      /** Compacted confirmed state (RepoConfirmed) the Orchestrator publishes; Governance only reads it (usage snapshot). */
-      @DefaultValue("teams.repo.manifest") String repositoryStateTopic,
-      @DefaultValue("governance-usage") String usageConsumerGroup,
-      @DefaultValue("true") boolean usageConsumerEnabled) {}
+      @DefaultValue("") String schemaRegistryAuth) {}
 
   public record Opa(
       String url,
@@ -77,7 +72,7 @@ public record GovernanceProperties(
       @DefaultValue List<String> extraPermitPaths) {}
 
   public record Workflow(
-      /** How long an AUTHORIZE_PLAN stays valid for the Orchestrator to release it (also the quota reservation TTL). */
+      /** How long an AUTHORIZE_PLAN stays valid for the Orchestrator to release it . */
       @DefaultValue("PT15M") Duration authorizationValidity,
       @DefaultValue("PT72H") Duration defaultApprovalTtl,
       @DefaultValue("3") int maxEvaluationAttempts,
@@ -96,11 +91,4 @@ public record GovernanceProperties(
 
   public record Inbox(
       @DefaultValue("200") int pollRecords) {}
-
-  public record Usage(
-      /**
-       * Stage 2 freshness guard: when the usage snapshot of the request's repository is older than the plan's
-       * stateVersion the decision is ERROR and the inbox retries, so quotas are never computed on stale usage.
-       */
-      @DefaultValue("true") boolean requireFreshSnapshot) {}
 }

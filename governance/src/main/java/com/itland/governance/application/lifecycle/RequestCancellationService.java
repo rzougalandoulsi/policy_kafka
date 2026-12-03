@@ -3,7 +3,6 @@ package com.itland.governance.application.lifecycle;
 import com.itland.governance.application.approvals.workflow.ApprovalWorkflowService;
 import com.itland.governance.application.audit.AuditService;
 import com.itland.governance.application.policy.NotFoundException;
-import com.itland.governance.application.usage.QuotaReservationService;
 import com.itland.governance.configuration.Blocking;
 import com.itland.governance.domain.request.ManifestRequest;
 import com.itland.governance.domain.request.RequestLifecycle;
@@ -46,7 +45,6 @@ public class RequestCancellationService {
   private final ManifestRequestRepository requests;
   private final RequestPlanRepository requestPlans;
   private final ApprovalWorkflowService approvals;
-  private final QuotaReservationService reservations;
   private final ManifestCommandPublisher publisher;
   private final TeamAuthorization authorization;
   private final AuditService audit;
@@ -54,14 +52,13 @@ public class RequestCancellationService {
   private final Clock clock;
 
   public RequestCancellationService(ManifestRequestRepository requests, RequestPlanRepository requestPlans, ApprovalWorkflowService approvals,
-                                    QuotaReservationService reservations, ManifestCommandPublisher publisher, TeamAuthorization authorization,
+                                    ManifestCommandPublisher publisher, TeamAuthorization authorization,
                                     AuditService audit, Blocking blocking, Clock clock,
                                     com.itland.governance.application.execution.ExecutionCoordinator execution) {
     this.execution = execution;
     this.requests = requests;
     this.requestPlans = requestPlans;
     this.approvals = approvals;
-    this.reservations = reservations;
     this.publisher = publisher;
     this.authorization = authorization;
     this.audit = audit;
@@ -89,7 +86,6 @@ public class RequestCancellationService {
       }
       requests.reasonCode(requestId, "CANCELLED_BY_REQUESTER");
       approvals.cancel(requestId, "Request cancelled");
-      reservations.release(requestId, "CANCELLED");
       execution.release(request, "CANCELLED");
       // Commands that have not left yet (a submission waiting in the outbox) are withdrawn rather than sent and undone.
       publisher.cancelUnpublished(requestId);

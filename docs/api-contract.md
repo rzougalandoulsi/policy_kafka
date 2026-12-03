@@ -166,7 +166,7 @@ administrators. Returns the `RequestView`.
 
 | Response | When |
 |---|---|
-| 200 | Cancelled. Open approvals are cancelled, the quota reservation is released and a pending plan is discarded at the Orchestrator. Repeating the call returns 200. |
+| 200 | Cancelled. Open approvals are cancelled, the team's execution slot is released and a pending plan is discarded at the Orchestrator. Repeating the call returns 200. |
 | 409 `EXECUTION_ISSUED` | An execution command already exists. Its outcome is reported by the backend; a local status change could not recall it. |
 | 409 `REQUEST_CLOSED` | The request already ended. |
 | 409 `CONCURRENT_CHANGE` | The request moved while the call ran; read the status and decide again. |
@@ -614,11 +614,10 @@ provenance only: the exemption follows the resource inside the team, not the rep
 {
   "teamId": string,
   "currentByEnvironment":  { "<env>": { "topics": long, ... } },
-  "reservedByEnvironment": { "<env>": { "topics": long, ... } },
-  "repositories": [ { "repositoryId": string, "environment": string, "stateVersion": long, "counts": { ... },
-                      "topics": [string], "identityPools": [string], "rbacBindings": [string], "snapshotAt": instant } ],
-  "reservations": [ { "id": string, "environment": string, "requestId": string, "planId": string?,
-                      "deltas": { ... }, "createdAt": instant, "expiresAt": instant } ]
+  "asOfByEnvironment":     { "<env>": instant },
+  "reservedByEnvironment": { },
+  "repositories": [ ],
+  "reservations": [ ]
 }
 ```
 

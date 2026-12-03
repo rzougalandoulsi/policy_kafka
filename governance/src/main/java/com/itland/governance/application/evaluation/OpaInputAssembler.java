@@ -6,7 +6,6 @@ import com.itland.governance.domain.request.ManifestRequest;
 import com.itland.governance.domain.request.ProposedPlan;
 import com.itland.governance.domain.team.TeamConfiguration;
 import com.itland.governance.domain.team.TeamGovernance;
-import com.itland.governance.domain.usage.UsageSnapshot;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -38,8 +37,7 @@ public final class OpaInputAssembler {
   /** Everything one evaluation attempt reads, resolved before the first OPA call. */
   public record Context(String evaluationId, GovernanceStage stage, Instant time, String expectedPolicyRelease, ManifestRequest request,
                         String issuer, Set<String> principalRoles, TeamConfiguration team, String teamStatus,
-                        List<TeamGovernance.EffectiveLimit> limits, Map<String, Object> policyConfiguration, UsageSnapshot usage,
-                        ProposedPlan plan) {}
+                        List<TeamGovernance.EffectiveLimit> limits, Map<String, Object> policyConfiguration, ProposedPlan plan) {}
 
   public static String stageName(GovernanceStage stage) {
     return stage == GovernanceStage.REQUEST ? STAGE_MANIFEST : STAGE_PLAN;
@@ -165,63 +163,52 @@ public final class OpaInputAssembler {
   }
 
   /**
-   * Facts for the evaluation. Usage is Governance's own projection for every metric (confirmed state of the team in
-   * the environment plus reservations of other plans in flight, then this change), because the Orchestrator does not
-   * see those reservations; the peak of a plan's execution takes the Orchestrator's figure when it supplied one.
-   * At the plan stage the per-action facts, ownership and completeness are the Orchestrator's, unchanged.
+   * Facts for the evaluation: what the Orchestrator reported with the plan, unchanged. Ownership of the repository,
+   * owners of the resources the plan creates, the principals, the before and after of every action and the team's
+   * usage per metric (before, after and at the peak of the execution) are its facts; Governance adds none and keeps no
+   * copy of the resource state. While the manifest is admitted there is no plan and therefore none of these facts:
+   * the rules that need them decide at the plan stage, where a limit without its usage fact is missing context.
    */
   @SuppressWarnings("unchecked")
   static Map<String, Object> facts(Context c) {
-    ManifestRequest r = c.request();
     Map<String, Object> planFacts = c.plan() == null ? null : c.plan().facts();
     Map<String, Object> out = new LinkedHashMap<>();
     if (c.plan() == null) {
       out.put("complete", true);
       out.put("missing", List.of());
-    } else if (planFacts == null) {
+      out.put("usage", Map.of());
+      out.put("resourceOwners", Map.of());
+      return out;
+    }
+    if (planFacts == null) {
       out.put("complete", false);
       out.put("missing", List.of("facts"));
     } else {
       out.put("complete", Boolean.TRUE.equals(planFacts.get("complete")));
       out.put("missing", planFacts.get("missing") instanceof List<?> l ? l : List.of());
     }
-    if (c.plan() != null) {
-      Map<String, Object> token = new LinkedHashMap<>();
-      token.put("stateVersion", c.plan().stateVersion());
-      if (c.plan().stateToken() != null) token.put("opaque", c.plan().stateToken());
-      out.put("stateToken", token);
-    }
-    Map<String, Object> ownership = new LinkedHashMap<>();
-    ownership.put("teamId", r.teamId());
-    ownership.put("repositoryId", r.repositoryId());
-    // Governance only knows whether the confirmed state of this repository id sits under another team, not which one.
-    ownership.put("ownerTeamId", c.usage().repositoryOwnedByTeam() ? r.teamId() : "another-team");
-    out.put("ownership", ownership);
-    if (planFacts != null) {
-      out.put("principals", planFacts.get("principals") instanceof List<?> l ? l : List.of());
-      out.put("actionFacts", planFacts.get("actionFacts") instanceof Map<?, ?> m ? m : Map.of());
-      out.put("unchangedResources", planFacts.get("unchangedResources") instanceof Map<?, ?> m ? m : Map.of());
-    } else if (c.plan() != null) {
+    Map<String, Object> token = new LinkedHashMap<>();
+    token.put("stateVersion", c.plan().stateVersion());
+    if (c.plan().stateToken() != null) token.put("opaque", c.plan().stateToken());
+    out.put("stateToken", token);
+    // The contract wants the repository identity at the plan stage; the owner is only ever what the Orchestrator said.
+    Map<String, Object> unknownOwner = new LinkedHashMap<>();
+    unknownOwner.put("teamId", c.request().teamId());
+    unknownOwner.put("repositoryId", c.request().repositoryId());
+    unknownOwner.put("ownerTeamId", null);
+    if (planFacts == null) {
+      out.put("ownership", unknownOwner);
       out.put("actionFacts", Map.of());
+      out.put("usage", Map.of());
+      out.put("resourceOwners", Map.of());
+      return out;
     }
-    Map<String, Object> orchestratorUsage = planFacts != null && planFacts.get("usage") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
-    Map<String, Object> usage = new TreeMap<>();
-    TeamGovernance.METRIC_KEYS.forEach((metric, key) -> {
-      long before = c.usage().current().get(key) + c.usage().reserved().get(key);
-      long delta = c.usage().delta().get(key);
-      long increase = Math.max(0, delta);
-      if (orchestratorUsage.get(metric) instanceof Map<?, ?> o && o.get("before") instanceof Number b && o.get("executionPeak") instanceof Number p) {
-        increase = Math.max(increase, p.longValue() - b.longValue());
-      }
-      Map<String, Object> u = new LinkedHashMap<>();
-      u.put("scope", TeamGovernance.environmentScope(r.environment()));
-      u.put("before", before);
-      u.put("after", before + delta);
-      u.put("executionPeak", before + increase);
-      usage.put(metric, u);
-    });
-    out.put("usage", usage);
-    out.put("resourceOwners", new TreeMap<>(c.usage().ownershipConflicts()));
+    out.put("ownership", planFacts.get("ownership") instanceof Map<?, ?> ownership ? ownership : unknownOwner);
+    out.put("principals", planFacts.get("principals") instanceof List<?> l ? l : List.of());
+    out.put("actionFacts", planFacts.get("actionFacts") instanceof Map<?, ?> m ? m : Map.of());
+    out.put("unchangedResources", planFacts.get("unchangedResources") instanceof Map<?, ?> m ? m : Map.of());
+    out.put("usage", planFacts.get("usage") instanceof Map<?, ?> m ? new TreeMap<>((Map<String, Object>) m) : Map.of());
+    out.put("resourceOwners", planFacts.get("resourceOwners") instanceof Map<?, ?> m ? new TreeMap<>((Map<String, Object>) m) : Map.of());
     return out;
   }
 

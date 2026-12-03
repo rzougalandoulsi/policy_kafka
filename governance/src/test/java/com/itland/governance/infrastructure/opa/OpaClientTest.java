@@ -21,7 +21,7 @@ class OpaClientTest {
     GovernanceProperties props = new GovernanceProperties(null,
         new GovernanceProperties.Opa("http://127.0.0.1:" + port, "/v1/data/governance/core/evaluation", "/v1/data/governance/core/policy_catalog", "/v1/data/governance/core/ready",
             List.of("core", "manifests", "naming", "quotas", "resources", "changes"),
-            Duration.ofMillis(300), Duration.ofMillis(500), 1, Duration.ofMillis(10), true, "t", "3", List.of("3"), "local", null), null, null, null, null, null);
+            Duration.ofMillis(300), Duration.ofMillis(500), 1, Duration.ofMillis(10), true, "t", "3", List.of("3"), "local", null), null, null, null, null);
     OpaClient client = new OpaClient(WebClient.builder(), props);
     StepVerifier.create(client.detect(Map.of("contractVersion", 3)))
         .expectErrorSatisfies(e -> {

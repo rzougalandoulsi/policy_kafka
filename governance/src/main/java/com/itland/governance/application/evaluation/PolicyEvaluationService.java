@@ -4,7 +4,6 @@ import com.itland.governance.application.approvals.ApprovalEvidenceService;
 import com.itland.governance.application.policy.PolicyConfigurationService;
 import com.itland.governance.application.teams.TeamConfigurationService;
 import com.itland.governance.application.teams.TeamGovernanceService;
-import com.itland.governance.application.usage.UsageProjector;
 import com.itland.governance.configuration.Blocking;
 import com.itland.governance.configuration.GovernanceProperties;
 import com.itland.governance.configuration.Json;
@@ -21,7 +20,6 @@ import com.itland.governance.domain.request.ManifestRequest;
 import com.itland.governance.domain.request.ProposedPlan;
 import com.itland.governance.domain.team.TeamConfiguration;
 import com.itland.governance.domain.team.TeamGovernance;
-import com.itland.governance.domain.usage.UsageSnapshot;
 import com.itland.governance.infrastructure.observability.GovernanceMetrics;
 import com.itland.governance.infrastructure.opa.OpaClient;
 import com.itland.governance.infrastructure.opa.OpaDocuments;
@@ -67,19 +65,17 @@ public class PolicyEvaluationService {
   private final ExemptionResolver grants;
   private final TeamConfigurationService teams;
   private final TeamGovernanceService teamGovernance;
-  private final UsageProjector usage;
   private final ApprovalEvidenceService approvalEvidence;
   private final ApprovalRepository approvals;
   private final Blocking blocking;
   private final GovernanceMetrics metrics;
   private final GovernanceProperties.Opa opaProperties;
-  private final GovernanceProperties.Usage usageProperties;
   private final String issuer;
   private final Json json;
   private final Clock clock;
 
   public PolicyEvaluationService(OpaClient opa, PolicyConfigurationService configurations, ExemptionResolver grants,
-                                 TeamConfigurationService teams, TeamGovernanceService teamGovernance, UsageProjector usage,
+                                 TeamConfigurationService teams, TeamGovernanceService teamGovernance,
                                  ApprovalEvidenceService approvalEvidence, ApprovalRepository approvals, Blocking blocking,
                                  GovernanceMetrics metrics, GovernanceProperties properties, Json json, Clock clock) {
     this.opa = opa;
@@ -87,13 +83,11 @@ public class PolicyEvaluationService {
     this.grants = grants;
     this.teams = teams;
     this.teamGovernance = teamGovernance;
-    this.usage = usage;
     this.approvalEvidence = approvalEvidence;
     this.approvals = approvals;
     this.blocking = blocking;
     this.metrics = metrics;
     this.opaProperties = properties.opa();
-    this.usageProperties = properties.usage();
     this.issuer = properties.security() == null || properties.security().issuerUri() == null ? "governance" : properties.security().issuerUri();
     this.json = json;
     this.clock = clock;
@@ -101,7 +95,7 @@ public class PolicyEvaluationService {
 
   /** What one attempt read before the first OPA call. */
   private record Prepared(PolicySnapshot snapshot, TeamConfiguration team, String teamStatus,
-                          List<TeamGovernance.EffectiveLimit> limits, UsageSnapshot usage, Instant now,
+                          List<TeamGovernance.EffectiveLimit> limits, Instant now,
                           ApprovalEvidenceService.Evidence approvalEvidence, ApprovalConfiguration approvalDefaults) {}
 
   /** Evidence gathered along one attempt; whatever exists when the attempt ends is stored with the decision. */
@@ -142,10 +136,9 @@ public class PolicyEvaluationService {
           TeamConfiguration team = teams.effective(request.teamId(), snapshot.configuration(), request.environment());
           String status = teamGovernance.statusOf(request.teamId()).map(Enum::name).orElse(TeamGovernance.Status.ACTIVE.name());
           List<TeamGovernance.EffectiveLimit> limits = teamGovernance.effectiveLimits(request.teamId(), request.environment(), now);
-          UsageSnapshot projected = usage.project(request, stage, plan, now);
           // Approval evidence is bound to the exact content: the manifest digest at stage 1, the plan digest at stage 2.
           ApprovalEvidenceService.Evidence evidence = approvalEvidence.forTarget(request.id(), stage, trace.digest);
-          return new Prepared(snapshot, team, status, limits, projected, now, evidence, approvals.findActiveConfiguration().orElse(null));
+          return new Prepared(snapshot, team, status, limits, now, evidence, approvals.findActiveConfiguration().orElse(null));
         })
         .flatMap(prepared -> run(trace, prepared, principalRoles, plan))
         .onErrorResume(e -> {
@@ -169,15 +162,9 @@ public class PolicyEvaluationService {
       Set<String> missing = release == null ? new TreeSet<>(opaProperties.bundles()) : release.missing(opaProperties.bundles());
       return Mono.just(error(trace, "NO_ACTIVE_RELEASE", "No complete ACTIVE policy release; missing bundles " + missing));
     }
-    if (plan != null && usageProperties.requireFreshSnapshot() && prepared.usage().staleFor(plan.stateVersion())) {
-      metrics.recordUsageStale();
-      String have = prepared.usage().repositoryStateVersion().isPresent() ? String.valueOf(prepared.usage().repositoryStateVersion().getAsLong()) : "none";
-      return Mono.just(error(trace, "USAGE_SNAPSHOT_STALE", "Usage snapshot for repository " + request.repositoryId() + " is at state version " + have
-          + " but the plan was computed against " + plan.stateVersion() + "; waiting for the confirmed state on the repository state topic"));
-    }
     Map<String, Object> base = OpaInputAssembler.base(new OpaInputAssembler.Context(trace.decisionId, trace.stage, prepared.now(),
         release == null ? "unverified" : release.id(), request, issuer, principalRoles, prepared.team(), prepared.teamStatus(), prepared.limits(),
-        withApprovalDefaults(prepared.snapshot().configuration(), prepared.approvalDefaults()), prepared.usage(), plan));
+        withApprovalDefaults(prepared.snapshot().configuration(), prepared.approvalDefaults()), plan));
     trace.approvalEvidenceRefs = prepared.approvalEvidence().caseIds();
     trace.baseContextJson = json.write(base);
     trace.baseContextDigest = Digests.sha256(json.write(OpaInputAssembler.comparable(base)));

@@ -573,7 +573,8 @@ class GovernanceEndToEndIT {
     String prometheus = client.get().uri("/actuator/prometheus").exchange().expectStatus().isOk().expectBody(String.class).returnResult().getResponseBody();
     assertThat(prometheus).contains("governance_opa_evaluation_seconds").contains("governance_decisions_total")
         .contains("governance_outbox_pending").contains("governance_approvals_pending").contains("governance_policy_revision_match")
-        .contains("governance_usage_snapshots_total").contains("governance_quota_reservations_open")
+        .contains("governance_team_slots_held").contains("governance_execution_outcome_unknown")
+        .doesNotContain("governance_usage_snapshots_total").doesNotContain("governance_quota_reservations_open")
         .contains("governance_workflow_jobs_deadletter").contains("governance_workflow_instances_active")
         .contains("kafka_consumer_");
   }
@@ -605,16 +606,14 @@ class GovernanceEndToEndIT {
   @Test
   @Order(19)
   @SuppressWarnings("unchecked")
-  void teamQuotaIsEnforcedJointlyAcrossRepositoriesFromConsumedUsage() {
-    // The usage consumer has turned the Orchestrator's confirmed state (teams.repo.manifest) into a per-repository snapshot.
-    await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
-      List<Map<String, Object>> repos = (List<Map<String, Object>>) teamUsage().get("repositories");
-      Map<String, Object> dev = repos.stream().filter(r -> "repo-1".equals(r.get("repositoryId")) && "development".equals(r.get("environment"))).findFirst().orElseThrow();
-      assertThat(((Number) dev.get("stateVersion")).longValue()).isGreaterThanOrEqualTo(1L);
-      assertThat((List<String>) dev.get("topics")).containsExactlyInAnyOrder("team-a.orders", "team-a.payments", "team-a.audit");
-      assertThat(((Map<String, Number>) dev.get("counts")).get("topics").intValue()).isEqualTo(3);
-      assertThat(((Map<String, Number>) dev.get("counts")).get("topicPartitions").intValue()).isEqualTo(10); // 6 + 3 + 1 as declared
-    });
+  void teamQuotaIsEnforcedJointlyAcrossRepositoriesFromTheUsageTheOrchestratorReports() {
+    // Governance keeps no copy of the resource state. What it shows of a team's usage is what the Orchestrator reported
+    // with the team's latest plan in each environment; the other two lists of the earlier shape stay empty.
+    Map<String, Object> shown = teamUsage();
+    assertThat(((Map<String, Map<String, Number>>) shown.get("currentByEnvironment")).get("development").get("topics").intValue()).isEqualTo(3);
+    assertThat((Map<String, Object>) shown.get("asOfByEnvironment")).containsKey("development");
+    assertThat((List<?>) shown.get("repositories")).isEmpty();
+    assertThat((List<?>) shown.get("reservations")).isEmpty();
 
     // Role boundaries: readers see, only admins write.
     client.get().uri("/api/v1/admin/teams/team-a").header("Authorization", "Bearer " + DEV).exchange().expectStatus().isForbidden();
@@ -628,18 +627,25 @@ class GovernanceEndToEndIT {
     // Quota of 4 topics for the whole team: repo-1 already holds 3, so repo-2 may add one topic but not two.
     Map<String, Object> created = configureTeam(List.of("team-a."), Map.of("topics", 4), "quota for the IT");
     assertThat(created).containsEntry("version", 1).containsEntry("source", "governance");
-    submit(DEV, manifest("repo-2", "development", List.of(topic("team-a.repo2.events", 1), topic("team-a.repo2.audit", 1)), List.of()), "quota-" + UUID.randomUUID())
-        .expectStatus().isEqualTo(422)
-        .expectBody().jsonPath("$.violations[0].policyId").isEqualTo("TEAM_QUOTA_EXCEEDED")
-        .jsonPath("$.violations[0].resourceName").isEqualTo("topics")
-        .jsonPath("$.violations[0].message").value(m -> assertThat((String) m).contains("would use 5 TOPICS").contains("quota is 4").contains("3 before this change"));
+    // The usage is a fact of the plan, so the quota is decided at the plan stage: the request is admitted, planned and
+    // its plan rejected, with the Orchestrator's figures in the finding.
+    String overQuota = (String) submitAccepted(DEV, manifest("repo-2", "development", List.of(topic("team-a.repo2.events", 1), topic("team-a.repo2.audit", 1)), List.of()))
+        .get("requestId");
+    awaitStatus(overQuota, "PLAN_REJECTED");
+    assertThat(decisions(overQuota).get(0)).containsEntry("stage", "REQUEST").containsEntry("type", "ALLOW");
+    assertThat((List<Map<String, Object>>) decisions(overQuota).get(1).get("violations")).singleElement().satisfies(v -> {
+      assertThat(v).containsEntry("policyId", "TEAM_QUOTA_EXCEEDED").containsEntry("resourceName", "topics");
+      assertThat((String) v.get("message")).contains("would use 5 TOPICS").contains("quota is 4").contains("3 before this change");
+    });
+    assertThat(commandsSent(overQuota, "AUTHORIZE_PLAN")).isZero();
     String repo2 = (String) submitAccepted(DEV, manifest("repo-2", "development", List.of(topic("team-a.repo2.events", 1)), List.of())).get("requestId");
     awaitStatus(repo2, "COMPLETED");
 
     // repo-2 took the last slot: repo-1 can no longer grow, until an admin raises the quota (no restart involved).
     Map<String, Object> grown = manifest("development", List.of(topic("team-a.orders", 6), topic("team-a.payments", 3), topic("team-a.audit", 1), topic("team-a.extra", 1)), List.of());
-    await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
-        submit(DEV, grown, "quota-full-" + UUID.randomUUID()).expectStatus().isEqualTo(422).expectBody().jsonPath("$.violations[0].policyId").isEqualTo("TEAM_QUOTA_EXCEEDED"));
+    String full = (String) submitAccepted(DEV, grown).get("requestId");
+    awaitStatus(full, "PLAN_REJECTED");
+    assertThat((List<Map<String, Object>>) decisions(full).get(1).get("violations")).anySatisfy(v -> assertThat(v).containsEntry("policyId", "TEAM_QUOTA_EXCEEDED"));
     assertThat(configureTeam(List.of("team-a."), Map.of("topics", 5), "one more")).containsEntry("version", 2);
     awaitStatus((String) submitAccepted(DEV, grown).get("requestId"), "COMPLETED");
 
@@ -752,7 +758,7 @@ class GovernanceEndToEndIT {
     assertThat((List<Map<String, Object>>) last.get("violations")).anySatisfy(v -> assertThat(v).containsEntry("policyId", "TEAM_QUOTA_EXCEEDED").containsEntry("resourceName", "topicPartitions"));
     assertThat(request(DEV, refused)).containsEntry("status", "PLAN_REJECTED");
 
-    // The admitted plan's reservation was released on completion; the confirmed usage now carries the 128 partitions.
+    // The usage the Orchestrator last reported for production carries the 128 partitions of the admitted plan.
     await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
       Map<String, Object> usage = teamUsage();
       assertThat((List<?>) usage.get("reservations")).isEmpty();
@@ -979,7 +985,7 @@ class GovernanceEndToEndIT {
     assertThat((Map<String, Object>) report.get("currentPlan")).containsEntry("status", "DISCARDED");
     assertThat(commandsSent(allowed, "AUTHORIZE_PLAN")).isZero();
     assertThat(commandsSent(allowed, "REJECT_PLAN")).as("the plan is discarded at the orchestrator").isEqualTo(1);
-    assertThat(jdbc.sql("SELECT count(*) FROM quota_reservation WHERE request_id = :r").param("r", allowed).query(Long.class).single()).isZero();
+    assertThat(jdbc.sql("SELECT count(*) FROM execution_authorization WHERE request_id = :r").param("r", allowed).query(Long.class).single()).isZero();
     client.get().uri("/api/v2/requests/" + allowed + "/plan").header("Authorization", "Bearer " + DEV).exchange().expectStatus().isOk()
         .expectBody().jsonPath("$.actions.length()").isEqualTo(1).jsonPath("$.actions[0].resourceName").isEqualTo("team-a.v2-dry");
 
@@ -1059,8 +1065,7 @@ class GovernanceEndToEndIT {
     // Meanwhile another request changes the same repository, so the Orchestrator's confirmed state moves on.
     String other = (String) submitAccepted(DEV, manifest("repo-stale", "production", List.of(small), List.of())).get("requestId");
     awaitStatus(other, "COMPLETED");
-    // Governance's own view lags behind (it would otherwise refuse the release itself): only the Orchestrator notices.
-    jdbc.sql("UPDATE repository_state SET state_version = 0 WHERE team_id = 'team-a' AND repository_id = 'repo-stale' AND environment = 'production'").update();
+    // Governance keeps no state of its own to notice with: the Orchestrator does, when the execution command arrives.
 
     client.post().uri("/api/v1/approvals/" + firstApproval + "/decisions").header("Authorization", "Bearer " + APPROVER).contentType(MediaType.APPLICATION_JSON)
         .bodyValue(Map.of("verdict", "APPROVE", "comment", "first plan")).exchange().expectStatus().isOk();
@@ -1189,8 +1194,9 @@ class GovernanceEndToEndIT {
         .expectStatus().isOk().expectBody().jsonPath("$.override.limitValue").isEqualTo(0);
     client.put().uri("/api/v1/admin/teams/team-a/quotas/PARTITIONS").header("Authorization", "Bearer " + ADMIN).header("If-Match", revisionOf("team-a"))
         .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("limit", 1, "reason", "x")).exchange().expectStatus().isBadRequest();
-    submit(DEV, manifest("repo-gov-quota", "development", List.of(topic("team-a.gov.q", 2)), List.of()), "gov-q-" + UUID.randomUUID())
-        .expectStatus().isEqualTo(422).expectBody().jsonPath("$.violations[0].policyId").isEqualTo("TEAM_QUOTA_EXCEEDED");
+    String frozen = (String) submitAccepted(DEV, manifest("repo-gov-quota", "development", List.of(topic("team-a.gov.q", 2)), List.of())).get("requestId");
+    awaitStatus(frozen, "PLAN_REJECTED");
+    assertThat((List<Map<String, Object>>) decisions(frozen).get(1).get("violations")).anySatisfy(v -> assertThat(v).containsEntry("policyId", "TEAM_QUOTA_EXCEEDED"));
     client.delete().uri("/api/v1/admin/teams/team-a/quotas/TOPIC_PARTITIONS?scopeKey=ENV:development").header("Authorization", "Bearer " + ADMIN)
         .header("If-Match", revisionOf("team-a")).exchange().expectStatus().isNoContent();
     awaitStatus((String) submitAccepted(DEV, manifest("repo-gov-quota", "development", List.of(topic("team-a.gov.q", 2)), List.of())).get("requestId"), "COMPLETED");

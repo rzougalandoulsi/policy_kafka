@@ -34,3 +34,11 @@ test_repository_owned_by_another_team if {
 	mine := object.union(inp, {"facts": {"complete": true, "ownership": {"teamId": "team-a", "repositoryId": "repo-a", "ownerTeamId": null}}})
 	f.decide(mine).outcome == "ALLOW"
 }
+
+# The ownership fact is the Orchestrator's and arrives with the plan: the refusal is decided there.
+test_repository_owned_by_another_team_is_refused_at_the_plan_stage if {
+	inp := f.plan("development", [f.create_topic("team-a.orders", 6)])
+	other := object.union(inp, {"facts": object.union(inp.facts, {"ownership": {"teamId": "team-a", "repositoryId": "repo-a", "ownerTeamId": "team-b"}})})
+	"REPOSITORY_OWNED_BY_OTHER_TEAM" in f.blocked(other)
+	f.decide(inp).outcome == "ALLOW"
+}

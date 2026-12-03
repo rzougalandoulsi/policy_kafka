@@ -6,7 +6,6 @@ import com.itland.governance.infrastructure.persistence.ApprovalRepository;
 import com.itland.governance.infrastructure.persistence.DeadLetterRepository;
 import com.itland.governance.infrastructure.persistence.InboxRepository;
 import com.itland.governance.infrastructure.persistence.OutboxRepository;
-import com.itland.governance.infrastructure.persistence.QuotaReservationRepository;
 
 import java.time.Clock;
 import org.flowable.engine.ManagementService;
@@ -25,14 +24,13 @@ public class MetricsRefreshJob {
   private final OutboxRepository outbox;
   private final InboxRepository inbox;
   private final DeadLetterRepository deadLetters;
-  private final QuotaReservationRepository reservations;
   private final RuntimeService runtime;
   private final ManagementService management;
   private final Blocking blocking;
   private final Clock clock;
 
   public MetricsRefreshJob(GovernanceMetrics metrics, ApprovalRepository approvals, OutboxRepository outbox, InboxRepository inbox,
-                           DeadLetterRepository deadLetters, QuotaReservationRepository reservations, RuntimeService runtime,
+                           DeadLetterRepository deadLetters, RuntimeService runtime,
                            ManagementService management, Blocking blocking, Clock clock,
                            com.itland.governance.infrastructure.persistence.TeamExecutionSlotRepository slots,
                            com.itland.governance.infrastructure.persistence.ExecutionAuthorizationRepository authorizations) {
@@ -43,7 +41,6 @@ public class MetricsRefreshJob {
     this.outbox = outbox;
     this.inbox = inbox;
     this.deadLetters = deadLetters;
-    this.reservations = reservations;
     this.runtime = runtime;
     this.management = management;
     this.blocking = blocking;
@@ -58,7 +55,6 @@ public class MetricsRefreshJob {
       metrics.outboxFailed(outbox.countByStatus("BLOCKED"));
       metrics.inboxRetry(inbox.countByStatus("RECEIVED"));
       metrics.deadLetters(deadLetters.countOpen());
-      metrics.reservationsOpen(reservations.countOpen(clock.instant()));
       metrics.workflowInstancesActive(runtime.createProcessInstanceQuery()
           .processDefinitionKeys(java.util.Set.of(ApprovalProcess.MANIFEST_APPROVAL, ApprovalProcess.ACTION_PLAN_APPROVAL)).count());
       metrics.workflowTimersPending(management.createTimerJobQuery().count());

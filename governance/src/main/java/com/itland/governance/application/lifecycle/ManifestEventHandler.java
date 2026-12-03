@@ -1,6 +1,5 @@
 package com.itland.governance.application.lifecycle;
 
-import com.itland.governance.domain.usage.UsageSnapshot;
 import com.itland.governance.configuration.Json;
 import com.itland.governance.domain.decision.DecisionType;
 import com.itland.governance.domain.request.RequestArtifact;
@@ -13,9 +12,6 @@ import java.time.Instant;
 import com.itland.governance.application.approvals.workflow.ApprovalWorkflowService;
 import com.itland.governance.application.audit.AuditService;
 import com.itland.governance.application.evaluation.PolicyEvaluationService;
-import com.itland.governance.application.usage.QuotaReservationService;
-import com.itland.governance.application.usage.UsageMath;
-import com.itland.governance.infrastructure.persistence.RepositoryUsageRepository;
 import com.itland.governance.domain.decision.DecisionType;
 import com.itland.governance.domain.decision.GovernanceDecision;
 import com.itland.governance.domain.decision.GovernanceStage;
@@ -72,14 +68,12 @@ public class ManifestEventHandler {
   private final PolicyEvaluationService evaluation;
   private final ApprovalWorkflowService approvals;
   private final ManifestCommandPublisher publisher;
-  private final QuotaReservationService reservations;
-  private final RepositoryUsageRepository usage;
+  private final com.itland.governance.infrastructure.persistence.TeamGovernanceRepository teamProfiles;
   private final AuditService audit;
   private final Clock clock;
   private final RequestArtifactRepository artifacts;
   private final RequestPlanRepository requestPlans;
   private final Json json;
-  private final com.itland.governance.application.usage.UsageProjector usageProjector;
   private final int maxPlanAttempts;
   private final com.itland.governance.application.teams.TeamRegistrationService registrations;
   private final com.itland.governance.application.exceptions.GrantFreshnessGuard grantGuard;
@@ -88,9 +82,8 @@ public class ManifestEventHandler {
 
   public ManifestEventHandler(ManifestRequestRepository requests, ProposedPlanRepository plans, DecisionRepository decisions,
                               PolicyEvaluationService evaluation, ApprovalWorkflowService approvals, ManifestCommandPublisher publisher,
-                              QuotaReservationService reservations, RepositoryUsageRepository usage, AuditService audit, Clock clock,
+                              com.itland.governance.infrastructure.persistence.TeamGovernanceRepository teamProfiles, AuditService audit, Clock clock,
                               RequestArtifactRepository artifacts, RequestPlanRepository requestPlans, Json json,
-                              com.itland.governance.application.usage.UsageProjector usageProjector,
                               com.itland.governance.configuration.GovernanceProperties properties,
                               com.itland.governance.application.teams.TeamRegistrationService registrations,
                               com.itland.governance.application.exceptions.GrantFreshnessGuard grantGuard,
@@ -100,7 +93,6 @@ public class ManifestEventHandler {
     this.execution = execution;
     this.registrations = registrations;
     this.grantGuard = grantGuard;
-    this.usageProjector = usageProjector;
     this.maxPlanAttempts = properties.workflow().maxPlanAttempts();
     this.requests = requests;
     this.plans = plans;
@@ -108,8 +100,7 @@ public class ManifestEventHandler {
     this.evaluation = evaluation;
     this.approvals = approvals;
     this.publisher = publisher;
-    this.reservations = reservations;
-    this.usage = usage;
+    this.teamProfiles = teamProfiles;
     this.audit = audit;
     this.clock = clock;
     this.artifacts = artifacts;
@@ -128,9 +119,6 @@ public class ManifestEventHandler {
       return Outcome.ignored("UNKNOWN_REQUEST");
     }
     ManifestRequest request = maybe.get();
-    if (event.getStateVersion() != null) {
-      plans.recordStateVersion(request.teamId(), request.repositoryId(), request.environment(), event.getStateVersion(), clock.instant());
-    }
     return switch (event.getEventType()) {
       case MANIFEST_COMPLETED -> terminal(request, event, RequestStatus.COMPLETED, "Executed: " + ((ManifestCompletedPayload) event.getPayload()).getResults().size() + " actions");
       case MANIFEST_FAILED -> terminal(request, event, RequestStatus.FAILED, ((ManifestFailedPayload) event.getPayload()).getReasonCode() + ": " + ((ManifestFailedPayload) event.getPayload()).getMessage());
@@ -222,7 +210,6 @@ public class ManifestEventHandler {
     Instant now = clock.instant();
     int next = requestPlans.findByRequest(request.id()).size() + 1;
     requestPlans.mark(event.getPlanId(), RequestPlan.Status.STALE, now);
-    reservations.release(request.id(), "STALE_PLAN");
     // The request keeps the team slot: the replacement plan is requested under the same generation.
     execution.settle(event.getPlanId(), com.itland.governance.domain.execution.ExecutionAuthorization.Status.INVALIDATED);
     ManifestRequest waiting = transition(request, RequestStatus.SUBMITTED, "Plan " + event.getPlanId() + " is stale (" + message + "); requesting attempt " + next,
@@ -251,17 +238,10 @@ public class ManifestEventHandler {
     });
   }
 
-  /** Usage figures a stage 2 decision was computed on; compared again under the team lock before it is applied. */
-  record UsageFingerprint(Object current, Object reserved, Object delta, Object repositoryStateVersion) {
-    static UsageFingerprint of(UsageSnapshot u) {
-      return new UsageFingerprint(u.current(), u.reserved(), u.delta(), u.repositoryStateVersion());
-    }
-  }
-
   /** Result of {@link #preparePlan}: either the event is finished, or a stored plan waits for its evaluation. */
-  public record PlanStep(Outcome finished, ManifestRequest proposed, ProposedPlan plan, String eventId, UsageFingerprint usage, String approvalId) {
-    public PlanStep(Outcome finished, ManifestRequest proposed, ProposedPlan plan, String eventId, UsageFingerprint usage) {
-      this(finished, proposed, plan, eventId, usage, null);
+  public record PlanStep(Outcome finished, ManifestRequest proposed, ProposedPlan plan, String eventId, String approvalId) {
+    public PlanStep(Outcome finished, ManifestRequest proposed, ProposedPlan plan, String eventId) {
+      this(finished, proposed, plan, eventId, null);
     }
 
     public boolean needsEvaluation() {
@@ -296,34 +276,9 @@ public class ManifestEventHandler {
     if (!execution.acquireForRevalidation(request, approval.id(), actor)) {
       return finished(Outcome.ok("WAITING_FOR_TEAM_SLOT"));
     }
-    Optional<Long> latest = plans.latestStateVersion(request.teamId(), request.repositoryId(), request.environment());
-    if (latest.isPresent() && latest.get() > plan.stateVersion()) {
-      Instant now = clock.instant();
-      String message = "Plan computed against state version " + plan.stateVersion() + " but repository is at " + latest.get();
-      String rejectId = publisher.enqueueReject(request, plan.planId(), plan.planDigest(), approval.openingEvaluationId(), "STALE_PLAN", List.of());
-      Map<String, Object> details = new java.util.LinkedHashMap<>();
-      details.put("approvalId", approval.id());
-      details.put("planId", plan.planId());
-      details.put("result", "STALE");
-      details.put("outboxId", rejectId);
-      requestPlans.mark(plan.planId(), RequestPlan.Status.STALE, now);
-      int attempts = requestPlans.findByRequest(request.id()).size();
-      if (attempts < maxPlanAttempts) {
-        ManifestRequest waiting = transition(request, RequestStatus.SUBMITTED, message + "; requesting attempt " + (attempts + 1), null, null, null, null);
-        requests.reasonCode(request.id(), "PLAN_STALE_REPLANNING");
-        details.put("attempt", attempts + 1);
-        details.put("submitOutboxId", publisher.enqueueSubmit(waiting));
-        audit.record(actor, "APPROVAL_RELEASE_STALE", "manifest_request", request.id(), request.id(), details);
-        audit.record("system", "REQUEST_REPLANNED", "manifest_request", request.id(), request.id(),
-            Map.of("stalePlanId", plan.planId(), "attempt", attempts + 1, "approvalId", approval.id()));
-        return finished(Outcome.ok("REPLANNED"));
-      }
-      transition(request, RequestStatus.STALE_PLAN, message + "; resubmit to replan", null, null, null, null);
-      execution.release(request, "STALE_PLAN");
-      audit.record(actor, "APPROVAL_RELEASE_STALE", "manifest_request", request.id(), request.id(), details);
-      return finished(Outcome.ok("STALE_PLAN"));
-    }
-    return new PlanStep(null, request, plan, null, fingerprint(request, plan), approval.id());
+    // Whether the plan is still current is the Orchestrator's to say: it compares the state token when the execution
+    // command arrives and answers PLAN_STALE, which requests a replacement plan.
+    return new PlanStep(null, request, plan, null, approval.id());
   }
 
   /** The re-evaluation after an approval could not be obtained within the retry budget: the plan is dropped, the request fails. */
@@ -363,7 +318,7 @@ public class ManifestEventHandler {
       ProposedPlan stored = plans.findByPlanId(event.getPlanId()).orElseThrow();
       ManifestRequest proposed = request.status() == RequestStatus.PLAN_PROPOSED ? request
           : transition(request, RequestStatus.PLAN_PROPOSED, "Evaluating the plan again", event.getEventId(), null, null, null);
-      return new PlanStep(null, proposed, stored, event.getEventId(), fingerprint(proposed, stored));
+      return new PlanStep(null, proposed, stored, event.getEventId());
     }
     if (samePlan && (request.status() == RequestStatus.PLAN_PROPOSED || request.status() == RequestStatus.PENDING_APPROVAL_STAGE2 || request.status() == RequestStatus.PLAN_AUTHORIZED)) {
       return finished(Outcome.ignored("DUPLICATE_PLAN"));
@@ -409,7 +364,7 @@ public class ManifestEventHandler {
     }
     ManifestRequest proposed = transition(request, RequestStatus.PLAN_PROPOSED, "Plan proposed with " + actions.size() + " actions",
         event.getEventId(), plan.planId(), plan.planDigest(), plan.stateVersion());
-    return new PlanStep(null, proposed, plan, event.getEventId(), fingerprint(proposed, plan));
+    return new PlanStep(null, proposed, plan, event.getEventId());
   }
 
   /** Step 2 of stage 2, outside any transaction: the OPA evaluation of the stored plan. */
@@ -436,12 +391,10 @@ public class ManifestEventHandler {
       return Outcome.ignored("REQUEST_MOVED");
     }
     if (!proposed.dryRun()) {
-      // Quota admission: the lock serialises the team's authorizations, the comparison makes sure the quota rule saw
-      // every reservation committed before this one.
-      reservations.lockTeam(proposed.teamId());
-      if (decision.type() != DecisionType.ERROR && !fingerprint(proposed, plan).equals(step.usage())) {
-        throw new RetryableException("Team usage or reservations changed during the evaluation of plan " + plan.planId());
-      }
+      // The team's profile row: every change to its prefixes, limits and grants takes it too, so the rechecks below
+      // see a concurrent change or make it wait. Usage needs no recheck: it is the Orchestrator's fact, computed with
+      // the plan, and the team slot keeps any other plan of the team from being computed or executed meanwhile.
+      teamProfiles.lockProfile(proposed.teamId());
     }
     if (decision.type() == DecisionType.ERROR) {
       // A technical failure decides nothing: the request keeps waiting on this plan, qualified by a reason code, and
@@ -484,7 +437,6 @@ public class ManifestEventHandler {
         }
         transition(proposed, RequestStatus.PLAN_AUTHORIZED, step.afterApproval() ? "Approved; plan authorized" : "Stage 2 allowed", eventId, null, null, null);
         requestPlans.mark(plan.planId(), RequestPlan.Status.DISPATCHED, clock.instant());
-        reservations.reserve(proposed, plan, decision.id());
         return Outcome.ok("AUTHORIZED");
       }
       case DENY -> {
@@ -529,12 +481,8 @@ public class ManifestEventHandler {
     return Outcome.ok("REPLANNED");
   }
 
-  private UsageFingerprint fingerprint(ManifestRequest request, ProposedPlan plan) {
-    return UsageFingerprint.of(usageProjector.project(request, GovernanceStage.ACTION_PLAN, plan, clock.instant()));
-  }
-
   private static PlanStep finished(Outcome outcome) {
-    return new PlanStep(outcome, null, null, null, null);
+    return new PlanStep(outcome, null, null, null);
   }
 
   /**
@@ -592,16 +540,11 @@ public class ManifestEventHandler {
       }
     }
     approvals.cancel(request.id(), "Request ended: " + target);
-    reservations.release(request.id(), target.name());
     execution.settle(event.getPlanId() == null ? request.planId() : event.getPlanId(), target == RequestStatus.COMPLETED || target == RequestStatus.FAILED
         ? com.itland.governance.domain.execution.ExecutionAuthorization.Status.COMPLETED
         : com.itland.governance.domain.execution.ExecutionAuthorization.Status.INVALIDATED);
     // A confirmed outcome (or a plan the backend confirms it never executed) frees the team for its next request.
     execution.release(request, target.name());
-    if (target == RequestStatus.COMPLETED || target == RequestStatus.FAILED) {
-      // The confirmed state (teams.repo.manifest) carries topic names only; remember the partitions this manifest declared.
-      usage.recordDeclaredPartitions(request.teamId(), request.repositoryId(), request.environment(), UsageMath.declaredPartitions(request.manifest()), clock.instant());
-    }
     audit.record("system", "REQUEST_" + target.name(), "manifest_request", request.id(), request.id(), Map.of("eventId", event.getEventId(), "reason", reason));
     return Outcome.ok(target.name());
   }

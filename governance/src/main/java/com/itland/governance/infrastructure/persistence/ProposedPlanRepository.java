@@ -50,16 +50,26 @@ public class ProposedPlanRepository {
         .param("r", requestId).query(mapper).optional();
   }
 
-  /** Latest confirmed-state version per (team, repository, environment), as reported by Orchestrator terminal events. */
-  public Optional<Long> latestStateVersion(String teamId, String repositoryId, String environment) {
-    return jdbc.sql("SELECT state_version FROM repository_state WHERE team_id = :t AND repository_id = :r AND environment = :e")
-        .param("t", teamId).param("r", repositoryId).param("e", environment).query(Long.class).optional();
-  }
 
-  public void recordStateVersion(String teamId, String repositoryId, String environment, long stateVersion, Instant now) {
-    jdbc.sql("""
-        INSERT INTO repository_state (team_id, repository_id, environment, state_version, updated_at) VALUES (:t, :r, :e, :v, :now)
-        ON CONFLICT (team_id, repository_id, environment) DO UPDATE SET state_version = GREATEST(repository_state.state_version, EXCLUDED.state_version), updated_at = :now
-        """).param("t", teamId).param("r", repositoryId).param("e", environment).param("v", stateVersion).param("now", Jdbc.ts(now)).update();
+
+  /** Usage facts of the most recent plan of the team in one environment; {@code executed} when that plan's request completed. */
+  public record ReportedUsage(String environment, java.util.Map<String, Object> usage, boolean executed, java.time.Instant reportedAt) {}
+
+  /**
+   * What the Orchestrator last said about the team's usage, per environment: the facts of the latest non dry-run plan.
+   * Read for display only; evaluations always use the facts of the plan they evaluate.
+   */
+  @SuppressWarnings("unchecked")
+  public java.util.List<ReportedUsage> latestReportedUsage(String teamId) {
+    return jdbc.sql("""
+        SELECT DISTINCT ON (r.environment) r.environment, p.facts::text AS facts, r.status, p.received_at
+        FROM proposed_plan p JOIN governance_request r ON r.id = p.request_id
+        WHERE r.team_id = :t AND r.mode = 'APPLY' AND p.facts IS NOT NULL
+        ORDER BY r.environment, p.received_at DESC
+        """).param("t", teamId).query((rs, i) -> {
+          Object usage = json.readMap(rs.getString("facts")).get("usage");
+          return new ReportedUsage(rs.getString("environment"), usage instanceof java.util.Map<?, ?> m ? (java.util.Map<String, Object>) m : java.util.Map.of(),
+              "COMPLETED".equals(rs.getString("status")), Jdbc.instant(rs, "received_at"));
+        }).list();
   }
 }

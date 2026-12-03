@@ -20,7 +20,6 @@ import com.itland.governance.infrastructure.persistence.DecisionRepository;
 import com.itland.governance.infrastructure.persistence.ManifestRequestRepository;
 import com.itland.governance.infrastructure.persistence.OutboxRepository;
 import com.itland.governance.infrastructure.persistence.ProposedPlanRepository;
-import com.itland.governance.infrastructure.persistence.QuotaReservationRepository;
 import com.itland.governance.infrastructure.persistence.RequestArtifactRepository;
 import com.itland.governance.infrastructure.security.CallerContext;
 import com.itland.governance.support.TestJwt;
@@ -91,7 +90,6 @@ import static org.mockito.Mockito.verify;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
     "governance.kafka.consumer-enabled=false",
-    "governance.kafka.usage-consumer-enabled=false",
     "governance.outbox.poll-interval=1h",
     "governance.opa.max-retries=0",
     "governance.opa.revision-check-interval=1h",
@@ -129,7 +127,7 @@ class ApprovalWorkflowIT {
   @Autowired ProposedPlanRepository plans;
   @Autowired OutboxRepository outbox;
   @Autowired AuditRepository audit;
-  @Autowired QuotaReservationRepository reservations;
+  @Autowired com.itland.governance.application.lifecycle.ManifestEventHandler handler;
   @Autowired RequestArtifactRepository artifacts;
   @Autowired Blocking blocking;
   @Autowired Clock clock;
@@ -389,8 +387,6 @@ class ApprovalWorkflowIT {
     assertThat(commands).hasSize(1);
     assertThat(commandType(commands.get(0))).isEqualTo("AUTHORIZE_PLAN");
     assertThat(commands.get(0).payloadJson()).contains(revalidation.get().id()).contains(s.plan().planId());
-    assertThat(blocking.transactional(() -> reservations.findOpenByTeam(TEAM, clock.instant())))
-        .anySatisfy(r -> assertThat(r.requestId()).isEqualTo(s.request().id()));
     assertThat(auditActions(s.request().id())).contains("APPROVAL_APPROVED", "APPROVAL_RELEASE_STAGE2", "EXECUTION_AUTHORIZED");
     assertThat(historic(s.approval().processInstanceId()).getEndTime()).isNotNull();
 
@@ -425,18 +421,21 @@ class ApprovalWorkflowIT {
   @Order(22)
   void aPlanThatWentStaleWhileItWaitedIsReplacedAndTheApprovalDoesNotCarryOver() {
     WorkflowFixtures.Stage2 s = fx.openStage2("repo-s2-stale", 7);
-    blocking.transactionalVoid(() -> plans.recordStateVersion(TEAM, "repo-s2-stale", WorkflowFixtures.ENVIRONMENT, 8, clock.instant()));
     fx.stubOpa(DecisionType.ALLOW, List.of());
     assertThat(decide(APPROVER_1, s.approval().id(), ApprovalVerdict.APPROVE).approval().status()).isEqualTo(ApprovalStatus.APPROVED);
+    awaitStatus(s.request().id(), RequestStatus.PLAN_AUTHORIZED);
 
-    // The stale plan is dropped at the Orchestrator and a new one is requested; nothing is authorized.
-    awaitStatus(s.request().id(), RequestStatus.SUBMITTED);
+    // Whether a plan is still current is the backend's to say: the state moved while the humans decided, and it
+    // refuses the execution command before dispatching anything. A new plan is requested; nothing was executed.
+    blocking.transactionalVoid(() -> handler.handle(com.itland.platform.avro.ManifestEvent.newBuilder().setEventId("evt-" + UUID.randomUUID())
+        .setEventType(com.itland.platform.avro.ManifestEventType.PLAN_STALE).setRequestId(s.request().id()).setTeamId(TEAM)
+        .setRepositoryId(s.request().repositoryId()).setEnvironment(WorkflowFixtures.ENVIRONMENT).setPlanId(s.plan().planId())
+        .setPlanDigest(s.plan().planDigest()).setOccurredAt(java.time.Instant.now())
+        .setPayload(com.itland.platform.avro.PlanStalePayload.newBuilder().setReasonCode("STATE_CHANGED").setMessage("state moved").build()).build()));
+    assertThat(request(s.request().id()).status()).isEqualTo(RequestStatus.SUBMITTED);
     assertThat(reasonCode(s.request().id())).isEqualTo("PLAN_STALE_REPLANNING");
-    List<OutboxRepository.OutboxMessage> commands = outboxOf(s.request().id());
-    assertThat(commands).extracting(ApprovalWorkflowIT::commandType).containsExactly("REJECT_PLAN", "SUBMIT_MANIFEST");
-    assertThat(commands.get(0).payloadJson()).contains("STALE_PLAN").contains(s.plan().planId());
-    verify(evaluation, never()).evaluate(any(), any(), any(), any());
-    assertThat(auditActions(s.request().id())).contains("APPROVAL_RELEASE_STALE", "REQUEST_REPLANNED");
+    assertThat(commandTypes(s.request().id())).containsExactly("AUTHORIZE_PLAN", "SUBMIT_MANIFEST");
+    assertThat(auditActions(s.request().id())).contains("REQUEST_REPLANNED");
 
     // The replacement plan is another target: the evidence of the approved case is not offered for it.
     assertThat(blocking.transactional(() -> approvals.findApprovedForTarget(s.request().id(), GovernanceStage.ACTION_PLAN, s.plan().planDigest()))).hasSize(1);

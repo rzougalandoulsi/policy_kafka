@@ -23,8 +23,6 @@ echo ">> governance: write commands, read responses, read confirmed state (never
 acl governance --operation Write --operation Describe --topic requests.manifest
 acl governance --operation Read --operation Describe --topic response.manifest
 acl governance --operation Read --group governance
-acl governance --operation Read --operation Describe --topic teams.repo.manifest
-acl governance --operation Read --group governance-usage
 
 echo ">> orchestrator: read commands, write responses, dispatch actions, read statuses"
 # The real Orchestrator (Kafka Streams) additionally needs its internal topics/group/transactional ids

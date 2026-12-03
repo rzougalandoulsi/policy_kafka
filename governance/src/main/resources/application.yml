@@ -39,10 +39,6 @@ governance:
     sasl-mechanism: ${KAFKA_SASL_MECHANISM:}
     sasl-jaas-config: ${KAFKA_SASL_JAAS_CONFIG:}
     schema-registry-auth: ${SCHEMA_REGISTRY_AUTH:}
-    # Confirmed state the Orchestrator publishes (read-only for Governance): source of projected team usage.
-    repository-state-topic: teams.repo.manifest
-    usage-consumer-group: ${GOVERNANCE_USAGE_CONSUMER_GROUP:governance-usage}
-    usage-consumer-enabled: ${GOVERNANCE_USAGE_CONSUMER_ENABLED:true}
   opa:
     url: ${OPA_URL:http://localhost:8181}
     # Package of the evaluation documents: /violations (detection pass) and /decision (final pass) are appended.
@@ -111,10 +107,6 @@ governance:
     retry-backoff: 2s
   inbox:
     poll-records: 200
-  usage:
-    # Stage 2 waits (ERROR + work item retry) until the confirmed state the plan was computed against has been consumed.
-    require-fresh-snapshot: ${GOVERNANCE_USAGE_REQUIRE_FRESH_SNAPSHOT:true}
-    reservation-sweep-interval: 30s
 
 # Embedded Flowable process engine (ADR 0011): only the BPMN engine, on the Governance datasource and transaction
 # manager. It creates and upgrades its own ACT_* tables at startup (Flyway never touches them). Definitions under

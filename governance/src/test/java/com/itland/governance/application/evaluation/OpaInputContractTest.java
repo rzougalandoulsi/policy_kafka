@@ -15,8 +15,6 @@ import com.itland.governance.domain.policy.PolicyRelease;
 import com.itland.governance.domain.policy.PolicySnapshot;
 import com.itland.governance.domain.request.ProposedPlan;
 import com.itland.governance.domain.team.TeamConfiguration;
-import com.itland.governance.domain.usage.UsageCounts;
-import com.itland.governance.domain.usage.UsageSnapshot;
 import com.networknt.schema.InputFormat;
 import com.networknt.schema.JsonSchema;
 import com.networknt.schema.JsonSchemaFactory;
@@ -74,12 +72,6 @@ class OpaInputContractTest {
     return new PolicySnapshot(7, configuration, PolicyRelease.of(Map.of("core", "core-1")));
   }
 
-  static UsageSnapshot usage() {
-    return new UsageSnapshot(UsageCounts.of(4, 24, 1, 3), UsageCounts.of(1, 6, 0, 0), UsageCounts.of(2, 7, 1, 2),
-        Map.of("repo-1", UsageCounts.of(1, 6, 0, 1), "repo-2", UsageCounts.of(3, 18, 1, 2)), Map.of("repo-1", 4L, "repo-2", 9L),
-        Duration.ofSeconds(3), Map.of("TOPIC:team-a.orders", "repo-2"), true, OptionalLong.of(4));
-  }
-
   static TeamConfiguration team() {
     return new TeamConfiguration("team-a", 3, List.of("team-a.", "orders."), Map.of("topics", 25L, "topicPartitions", 100L), List.of("DeveloperRead"),
         Map.of("production", Map.of("changeWindow", "weekdays")), TeamConfiguration.SOURCE_GOVERNANCE, null, null, "c", "admin-1", Instant.EPOCH, Instant.EPOCH);
@@ -101,12 +93,12 @@ class OpaInputContractTest {
         null, null, 0, Instant.EPOCH, Instant.EPOCH, null, RequestMode.APPLY, null, null, null);
   }
 
-  static OpaInputAssembler.Context context(GovernanceStage stage, TeamConfiguration team, UsageSnapshot usage, ProposedPlan plan) {
+  static OpaInputAssembler.Context context(GovernanceStage stage, TeamConfiguration team, ProposedPlan plan) {
     List<TeamGovernance.EffectiveLimit> limits = List.of(
         new TeamGovernance.EffectiveLimit("TOPIC_PARTITIONS", "ENV:development", 100, "TEAM_OVERRIDE", "ovr-1", 4, Instant.parse("2027-01-01T00:00:00Z")),
         new TeamGovernance.EffectiveLimit("TOPICS", "EACH_ENVIRONMENT", 25, "DEFINITION", "TOPICS|EACH_ENVIRONMENT", 0, null));
     return new OpaInputAssembler.Context("dec-1", stage, Instant.parse("2026-11-01T10:00:00Z"), "rel-1", request(), "https://idp.example", Set.of("dev"),
-        team, "ACTIVE", limits, snapshot().configuration(), usage, plan);
+        team, "ACTIVE", limits, snapshot().configuration(), plan);
   }
 
   static Map<String, Object> facts() {
@@ -117,6 +109,8 @@ class OpaInputContractTest {
         "principals", List.of(Map.of("principalId", "User:sa-1", "type", "SERVICE_ACCOUNT")),
         "actionFacts", Map.of("a1", create),
         "unchangedResources", Map.of(),
+        "ownership", Map.of("teamId", "team-a", "repositoryId", "repo-1", "ownerTeamId", "team-a"),
+        "resourceOwners", Map.of("TOPIC:team-a.orders", "repo-2"),
         "usage", Map.of("TOPIC_PARTITIONS", Map.of("scope", "ENV:development", "before", 24, "after", 30, "executionPeak", 36)));
   }
 
@@ -135,7 +129,7 @@ class OpaInputContractTest {
 
   @Test
   void admissionInputMatchesTheContract() {
-    Map<String, Object> input = OpaInputAssembler.base(context(GovernanceStage.REQUEST, team(), usage(), null));
+    Map<String, Object> input = OpaInputAssembler.base(context(GovernanceStage.REQUEST, team(), null));
     assertThat(validate(schema("v3/input.schema.json"), input)).isEmpty();
     assertThat(input).containsEntry("contractVersion", 3).containsEntry("plan", null);
     assertThat(at(input, "evaluation")).containsEntry("stage", "MANIFEST").containsEntry("phase", "DETECT").containsEntry("time", "2026-11-01T10:00:00Z");
@@ -149,15 +143,14 @@ class OpaInputContractTest {
         .containsEntry("definitionRevision", 4L);
     // A definition that was never edited has revision 0 in the database; the contract wants a positive revision.
     assertThat(at(input, "configuration", "quotas", "TOPICS")).containsEntry("definitionRevision", 1L).doesNotContainKey("overrideId");
-    // Usage is Governance's projection: confirmed 24 + reserved 6, then this change adds 7.
-    assertThat(at(input, "facts", "usage", "TOPIC_PARTITIONS")).containsEntry("before", 30L).containsEntry("after", 37L).containsEntry("executionPeak", 37L);
-    assertThat(at(input, "facts")).containsEntry("complete", true).containsEntry("resourceOwners", Map.of("TOPIC:team-a.orders", "repo-2"));
-    assertThat(at(input, "facts", "ownership")).containsEntry("ownerTeamId", "team-a");
+    // No plan yet, so no fact of the Orchestrator: usage, ownership and resource owners are decided at the plan stage.
+    assertThat(at(input, "facts")).containsEntry("complete", true).containsEntry("usage", Map.of()).containsEntry("resourceOwners", Map.of())
+        .doesNotContainKey("ownership");
   }
 
   @Test
   void planInputMatchesTheContractAndCarriesTheFactsUnchanged() {
-    Map<String, Object> input = OpaInputAssembler.base(context(GovernanceStage.ACTION_PLAN, TeamConfiguration.defaults("team-a", "."), UsageSnapshot.empty(), plan(facts())));
+    Map<String, Object> input = OpaInputAssembler.base(context(GovernanceStage.ACTION_PLAN, TeamConfiguration.defaults("team-a", "."), plan(facts())));
     assertThat(validate(schema("v3/input.schema.json"), input)).isEmpty();
     assertThat(at(input, "evaluation")).containsEntry("stage", "ACTION_PLAN");
     @SuppressWarnings("unchecked") List<Map<String, Object>> actions = (List<Map<String, Object>>) at(input, "plan").get("actions");
@@ -167,13 +160,15 @@ class OpaInputContractTest {
     assertThat(at(input, "facts")).containsEntry("complete", true);
     assertThat(at(input, "facts", "actionFacts", "a1", "after")).containsEntry("partitions", 6);
     assertThat(at(input, "facts", "stateToken")).containsEntry("opaque", "st-1").containsEntry("stateVersion", 4L);
-    // The peak of the execution takes the Orchestrator's increase (36 - 24) on top of Governance's own figures.
-    assertThat(at(input, "facts", "usage", "TOPIC_PARTITIONS")).containsEntry("before", 0L).containsEntry("after", 0L).containsEntry("executionPeak", 12L);
+    // Usage, ownership and resource owners are the Orchestrator's figures, passed on as reported.
+    assertThat(at(input, "facts", "usage", "TOPIC_PARTITIONS")).containsEntry("before", 24).containsEntry("after", 30).containsEntry("executionPeak", 36);
+    assertThat(at(input, "facts")).containsEntry("resourceOwners", Map.of("TOPIC:team-a.orders", "repo-2"));
+    assertThat(at(input, "facts", "ownership")).containsEntry("ownerTeamId", "team-a");
   }
 
   @Test
   void planWithoutFactsIsMarkedIncomplete() {
-    Map<String, Object> input = OpaInputAssembler.base(context(GovernanceStage.ACTION_PLAN, team(), usage(), plan(null)));
+    Map<String, Object> input = OpaInputAssembler.base(context(GovernanceStage.ACTION_PLAN, team(), plan(null)));
     assertThat(validate(schema("v3/input.schema.json"), input)).isEmpty();
     assertThat(at(input, "facts")).containsEntry("complete", false).containsEntry("missing", List.of("facts"));
   }
@@ -184,7 +179,7 @@ class OpaInputContractTest {
         new ProposedPlan.PlannedActionView("a1", "TOPIC", "team-a.old", "TOPIC_DELETE", Map.of()),
         new ProposedPlan.PlannedActionView("a2", "RBAC", "u#r#DeveloperRead", "RBAC_ASSIGN", Map.of())), "evt-1", Instant.EPOCH);
     @SuppressWarnings("unchecked") List<Map<String, Object>> actions =
-        (List<Map<String, Object>>) at(OpaInputAssembler.base(context(GovernanceStage.ACTION_PLAN, team(), usage(), old)), "plan").get("actions");
+        (List<Map<String, Object>>) at(OpaInputAssembler.base(context(GovernanceStage.ACTION_PLAN, team(), old)), "plan").get("actions");
     assertThat(actions.get(0)).containsEntry("operation", "DELETE");
     assertThat(at(actions.get(0), "resource")).containsEntry("key", "development/team-a.old");
     assertThat(actions.get(1)).containsEntry("operation", "CREATE");
@@ -192,7 +187,7 @@ class OpaInputContractTest {
 
   @Test
   void finalInputAddsGrantsAndKeepsTheBaseContext() {
-    Map<String, Object> base = OpaInputAssembler.base(context(GovernanceStage.REQUEST, team(), usage(), null));
+    Map<String, Object> base = OpaInputAssembler.base(context(GovernanceStage.REQUEST, team(), null));
     PolicyException exception = new PolicyException("exc-1", "AUTHORIZED_PREFIX_REQUIRED", null, "team-a", "*", "legacy.*", List.of("TOPIC_CREATE", "RBAC_REVOKE"), "r",
         Instant.parse("2027-01-01T00:00:00Z"), "admin-1", Instant.EPOCH, null, null, null);
     Map<String, Object> grant = ExceptionGrantMapper.toGrant(exception).orElseThrow();
@@ -236,7 +231,7 @@ class OpaInputContractTest {
 
   @Test
   void schemaRejectsAnInputWithoutConfiguration() {
-    Map<String, Object> input = new java.util.LinkedHashMap<>(OpaInputAssembler.base(context(GovernanceStage.REQUEST, team(), usage(), null)));
+    Map<String, Object> input = new java.util.LinkedHashMap<>(OpaInputAssembler.base(context(GovernanceStage.REQUEST, team(), null)));
     input.put("configuration", Map.of("teamRevision", 1));
     assertThat(validate(schema("v3/input.schema.json"), input)).isNotEmpty();
   }
