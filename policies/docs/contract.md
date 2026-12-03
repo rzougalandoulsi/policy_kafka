@@ -113,6 +113,12 @@ bundle revisions, the ones of the active release. Anything else is recorded as `
   `approvals.defaults` (`eligibleGroups`, `quorum`, `requesterMayApprove`, `expiresAfterSeconds`), with conservative
   values when neither says. Governance fills `approvals.defaults` from its approval configuration when the policy
   configuration does not set it.
+- `proposedExemptionUpdates` lists what an allowed plan would change about the exemptions of the resources it touches:
+  `TIGHTEN` (an improved bound, with the value to confirm), `REMEDIATED` (the plan updates the resource and no rule,
+  enforced or in shadow, reports the exempted constraint on it any more, while the policy is still in the catalogue)
+  and `RETIRED` (the plan deletes the resource). Governance applies one only after the backend confirms the named
+  action on the same incarnation. Governance therefore sends, at the plan stage, every active rule of the resource
+  lifetimes the plan updates or deletes, in addition to the rules a finding names.
 - An ordinary exception never lifts an approval requirement. A requirement is satisfied only by evidence for the same
   requirement, version and exact target, with a quorum of distinct eligible approvers, the requester excluded unless
   the requirement says otherwise.

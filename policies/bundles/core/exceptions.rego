@@ -189,3 +189,57 @@ tightening(f) := {
 	x.comparisonStrategy in {"MAXIMUM_BOUND", "MINIMUM_BOUND"}
 	f.details.proposed != x.toleratedCondition
 }
+
+# An exemption rule ends with the condition it tolerated. Two cases, both proposed here and applied by Governance only
+# once the backend confirms the action on that same resource lifetime:
+#   RETIRED     the plan deletes the resource: its lifetime ends and nothing of it is grandfathered any more;
+#   REMEDIATED  the plan updates the resource and no rule reports the exempted constraint on it any more (enforced or
+#               in shadow), although the policy is still part of the evaluated release: the resource became compliant.
+# A rule whose policy is not in the catalogue is left alone: its silence proves nothing.
+retirements(all_findings, catalog_ids) := deleted_resource | remediated(all_findings, catalog_ids)
+
+deleted_resource contains {
+	"grantId": x.id,
+	"grantRevision": x.revision,
+	"transition": "RETIRED",
+	"confirmWhen": {"actionId": a.actionId, "incarnationId": x.incarnationId},
+} if {
+	h.stage_plan
+	some x in input.resourceExemptions
+	some a in input.plan.actions
+	acts_on(a, x)
+	a.operation == "DELETE"
+}
+
+remediated(all_findings, catalog_ids) := {u |
+	h.stage_plan
+	some x in input.resourceExemptions
+	x.policyId in catalog_ids
+	some a in input.plan.actions
+	acts_on(a, x)
+	a.operation == "UPDATE"
+	not still_reported(x, all_findings)
+	u := {
+		"grantId": x.id,
+		"grantRevision": x.revision,
+		"transition": "REMEDIATED",
+		"confirmWhen": {"actionId": a.actionId, "incarnationId": x.incarnationId, "propertyPath": x.propertyPath},
+	}
+}
+
+acts_on(a, x) if {
+	x.status == "ACTIVE"
+	x.teamId == h.team_id
+	a.resource.type == x.resourceType
+	a.resource.key == x.resourceKey
+	a.resource.incarnationId == x.incarnationId
+}
+
+still_reported(x, all_findings) if {
+	some f in all_findings
+	f.policyId == x.policyId
+	f.constraintKey == x.constraintKey
+	f.propertyPath == x.propertyPath
+	f.resourceType == x.resourceType
+	f.resourceKey == x.resourceKey
+}

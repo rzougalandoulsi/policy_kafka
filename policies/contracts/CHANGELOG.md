@@ -7,6 +7,11 @@ renamed or removed fields bump the major. A major bump ships Governance first (i
 (`contracts/opa/` in policy_kafka, packaged in the contracts jar); `scripts/check-contract-sync.sh` keeps both copies
 equal while the two code bases share one repository.
 
+## 3.0, exemption updates (2026-12-03)
+No schema change (`REMEDIATED` and `RETIRED` were already allowed transitions). The final result now proposes them:
+`REMEDIATED` for an exemption rule whose constraint an update no longer violates, `RETIRED` for the rules of a deleted
+resource. `input.resourceExemptions` may contain rules that no finding names (the rules of resources the plan touches).
+
 ## 3.0, parameters (2026-12-03)
 No schema change. `configuration.parameters.approvals.defaults` is read by the `changes` bundle as the base of every
 approval requirement (`eligibleGroups`, `quorum`, `requesterMayApprove`, `expiresAfterSeconds`);

@@ -179,5 +179,13 @@ decision := {
 	"shadowFindings": [f | some f in findings; not enforced(f)],
 	"missingContext": sort(missing_context),
 	"deferredChecks": sort(deferred),
-	"proposedExemptionUpdates": [u | some f in denials; u := exceptions.tightening(f)],
+	"proposedExemptionUpdates": exemption_updates,
 }
+
+# What the plan would change about the exemptions it touches, each with the fact that must be confirmed first.
+# Governance applies them from the evaluation that authorized the plan, after the backend confirmed the action.
+exemption_updates := [pair[1] |
+	some pair in sort([[sprintf("%s:%s:%s", [u.grantId, u.transition, u.confirmWhen.actionId]), u] |
+		some u in ({u | some f in denials; u := exceptions.tightening(f)} | exceptions.retirements(raw_findings, core.catalog_ids))
+	])
+]

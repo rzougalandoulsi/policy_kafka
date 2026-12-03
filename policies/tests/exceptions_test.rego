@@ -155,6 +155,36 @@ test_legacy_retention_may_improve_but_not_regress if {
 	count(unchanged.proposedExemptionUpdates) == 0
 }
 
+# A09: the plan brings the retention under the limit. No rule reports the constraint any more, so the exemption rule is
+# proposed for remediation, to be applied once the backend confirms that update on that lifetime.
+test_a_plan_that_makes_the_resource_compliant_proposes_remediation if {
+	compliant := f.decide(exempt(retention_change(30, 1), [retention_rule(30)]))
+	compliant.outcome == "ALLOW"
+	compliant.proposedExemptionUpdates == [{
+		"grantId": "rule-2", "grantRevision": 4, "transition": "REMEDIATED",
+		"confirmWhen": {"actionId": "update-team-a.audit", "incarnationId": "inc-7", "propertyPath": "/configuration/retention.ms"},
+	}]
+
+	# Another lifetime of the same name, another resource, or a policy the release no longer carries: nothing is proposed.
+	other_lifetime := f.exemption("rule-2", "team-a.audit", "inc-8", "TOPIC_RETENTION_LIMIT", "MAX_RETENTION", "/configuration/retention.ms", "MAXIMUM_BOUND", 30 * f.day)
+	count(f.decide(exempt(retention_change(30, 1), [other_lifetime])).proposedExemptionUpdates) == 0
+	other_resource := f.exemption("rule-2", "team-a.other", "inc-7", "TOPIC_RETENTION_LIMIT", "MAX_RETENTION", "/configuration/retention.ms", "MAXIMUM_BOUND", 30 * f.day)
+	count(f.decide(exempt(retention_change(30, 1), [other_resource])).proposedExemptionUpdates) == 0
+	unknown_policy := f.exemption("rule-2", "team-a.audit", "inc-7", "POLICY_NO_LONGER_SHIPPED", "MAX_RETENTION", "/configuration/retention.ms", "MAXIMUM_BOUND", 30 * f.day)
+	count(f.decide(exempt(retention_change(30, 1), [unknown_policy])).proposedExemptionUpdates) == 0
+}
+
+# Deleting the resource ends its lifetime: every rule of that lifetime is proposed for retirement.
+test_deleting_the_resource_proposes_retiring_its_exemption_rules if {
+	rule := f.exemption("rule-9", "team-a.audit", "inc-team-a.audit", "TOPIC_RETENTION_LIMIT", "MAX_RETENTION", "/configuration/retention.ms", "MAXIMUM_BOUND", 30 * f.day)
+	d := f.decide(exempt(f.plan("development", [f.delete_topic("team-a.audit")]), [rule]))
+	d.outcome == "ALLOW"
+	d.proposedExemptionUpdates == [{
+		"grantId": "rule-9", "grantRevision": 4, "transition": "RETIRED",
+		"confirmWhen": {"actionId": "delete-team-a.audit", "incarnationId": "inc-team-a.audit"},
+	}]
+}
+
 # A08: an out-of-band change to 35 days does not enlarge the 30-day allowance.
 test_drift_does_not_enlarge_the_exemption if {
 	f.decide(exempt(retention_change(35, 33), [retention_rule(30)])).outcome == "DENY"

@@ -50,6 +50,15 @@ public class ExemptionResolver {
   }
 
   public Selection select(ManifestRequest request, List<OpaDocuments.Finding> findings, Instant now) {
+    return select(request, findings, null, now);
+  }
+
+  /**
+   * As above and, at the plan stage, the rules of every resource lifetime the plan updates or deletes: the final pass
+   * needs them to propose what the confirmed execution would change about them (a bound to tighten, a rule that is
+   * remediated, an exemption that ends with its resource), even where no finding names them any more.
+   */
+  public Selection select(ManifestRequest request, List<OpaDocuments.Finding> findings, com.itland.governance.domain.request.ProposedPlan plan, Instant now) {
     Set<String> exemptablePolicies = new TreeSet<>();
     Set<ResourceExemptionRepository.LookupKey> keys = new LinkedHashSet<>();
     for (OpaDocuments.Finding f : findings) {
@@ -71,7 +80,18 @@ public class ExemptionResolver {
         versions.add(version(EvaluationEvidence.PRINCIPAL_EXCEPTION, e.id(), e.revision(), e.expiresAt()));
       }, () -> log.warn("Exception {} has no selector OPA can evaluate; it was not handed to OPA", e.id()));
     }
-    for (ResourceExemption.Candidate c : exemptions.findCandidates(request.teamId(), List.copyOf(keys), now)) {
+    Map<String, ResourceExemption.Candidate> rules = new java.util.TreeMap<>();
+    exemptions.findCandidates(request.teamId(), List.copyOf(keys), now).forEach(c -> rules.put(c.rule().id(), c));
+    if (plan != null) {
+      Set<ResourceExemptionRepository.ResourceRef> touched = new LinkedHashSet<>();
+      for (com.itland.governance.domain.request.ProposedPlan.PlannedActionView a : plan.actions()) {
+        String operation = a.effectiveOperation();
+        if (a.incarnationId() == null || !("UPDATE".equals(operation) || "DELETE".equals(operation))) continue;
+        touched.add(new ResourceExemptionRepository.ResourceRef(a.resourceType(), a.effectiveResourceKey(request.environment()), a.incarnationId()));
+      }
+      exemptions.findByResources(request.teamId(), List.copyOf(touched), now).forEach(c -> rules.putIfAbsent(c.rule().id(), c));
+    }
+    for (ResourceExemption.Candidate c : rules.values()) {
       exemptionGrants.add(ExceptionGrantMapper.toGrant(c));
       supplied.add(new DecisionAggregator.SuppliedGrant(EvaluationEvidence.RESOURCE_LEGACY, c.rule().id(), c.rule().revision()));
       Map<String, Object> version = version(EvaluationEvidence.RESOURCE_LEGACY, c.rule().id(), c.rule().revision(), c.rule().expiresAt());

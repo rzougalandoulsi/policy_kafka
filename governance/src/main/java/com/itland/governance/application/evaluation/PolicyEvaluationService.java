@@ -191,7 +191,7 @@ public class PolicyEvaluationService {
           if (refusal != null) return Mono.just(error(trace, code(detection.result().evaluationComplete()), refusal));
 
           // Only the grants a detected finding could accept go into the final input: one lookup, outside any transaction.
-          return blocking.call(() -> grants.select(request, detection.result().findings(), prepared.now())).flatMap(selection -> {
+          return blocking.call(() -> grants.select(request, detection.result().findings(), plan, prepared.now())).flatMap(selection -> {
             trace.grantVersions = selection.versions();
             Map<String, Object> finalInput = OpaInputAssembler.finalInput(base, selection.exceptions(), selection.resourceExemptions(),
                 prepared.approvalEvidence().entries());

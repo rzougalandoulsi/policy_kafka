@@ -931,9 +931,12 @@ class GovernanceEndToEndIT {
     assertThat(evaluations.get(0).get("plan_id")).isNull();
     assertThat(evaluations.get(1).get("plan_id")).isNotNull();
     // Admission, plan evaluation and the execution result each ran as one durable work item.
-    assertThat(jdbc.sql("SELECT work_type || ':' || status FROM governance_work_item WHERE request_id = :r ORDER BY created_at, id").param("r", requestId)
-        .query(String.class).list()).containsExactly("EVALUATE_MANIFEST:DONE", "PROCESS_PLAN:DONE", "APPLY_RESULT:DONE", "APPLY_RESULT:DONE");
-    // The two results are the backend's acknowledgement (EXECUTION_STARTED) and its confirmed outcome.
+    await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> assertThat(
+        jdbc.sql("SELECT work_type || ':' || status FROM governance_work_item WHERE request_id = :r ORDER BY created_at, id").param("r", requestId)
+            .query(String.class).list())
+        .containsExactly("EVALUATE_MANIFEST:DONE", "PROCESS_PLAN:DONE", "APPLY_RESULT:DONE", "APPLY_RESULT:DONE", "RECONCILE_EXEMPTIONS:DONE"));
+    // The two results are the backend's acknowledgement (EXECUTION_STARTED) and its confirmed outcome; the last item
+    // reconciles resource exemptions with that outcome (nothing to do here).
     assertThat(jdbc.sql("SELECT to_status FROM request_status_history WHERE request_id = :r ORDER BY id").param("r", requestId).query(String.class).list())
         .containsSubsequence("SUBMITTED", "PLAN_PROPOSED", "PLAN_AUTHORIZED", "EXECUTING", "COMPLETED");
     // One authorization for the plan, issued under the team slot's generation, closed by the confirmed outcome; the
@@ -1488,5 +1491,78 @@ class GovernanceEndToEndIT {
     assertThat(jdbc.sql("SELECT count(*) FROM execution_authorization WHERE request_id = :r").param("r", refused).query(Long.class).single()).isZero();
     assertThat(jdbc.sql("SELECT state FROM team_execution_slot WHERE team_id = 'team-a'").query(String.class).single()).isEqualTo("IDLE");
     assertThat(jdbc.sql("SELECT count(*) FROM team_slot_waiter WHERE team_id = 'team-a'").query(Long.class).single()).isZero();
+  }
+
+  static Map<String, Object> topicWithRetention(String name, long retentionMs) {
+    return Map.of("name", name, "partitions", 1, "retentionMs", retentionMs, "config", Map.of());
+  }
+
+  @Test
+  @Order(38)
+  @SuppressWarnings("unchecked")
+  void legacyRetentionTightensWithEachConfirmedImprovementAndTheExemptionEndsWithCompliance() {
+    long day = 86_400_000L;
+    configureTeam(List.of("team-a."), Map.of("topicPartitions", 4096), "exemption lifecycle");
+    String name = "team-a.legacy.audit";
+    java.util.function.LongFunction<Map<String, Object>> declared = days -> manifest("repo-retention", "development", List.of(topicWithRetention(name, days * day)), List.of());
+
+    // An existing topic with 30 days of retention (the limit in development is 7): created under an ordinary exception
+    // that is then revoked, and enrolled as a legacy resource with a bound of 30 days.
+    Map<String, Object> exception = createException(Map.of("policyId", "TOPIC_RETENTION_LIMIT", "teamId", "team-a", "environment", "development",
+        "resourcePattern", name, "resourceType", "TOPIC", "expiresAt", Instant.now().plus(Duration.ofDays(1)).toString(), "reason", "existing audit topic"));
+    String creation = (String) submitAccepted(DEV, declared.apply(30)).get("requestId");
+    awaitStatus(creation, "COMPLETED");
+    client.post().uri("/api/v1/admin/exceptions/" + exception.get("id") + "/revoke").header("Authorization", "Bearer " + ADMIN).header("If-Match", "\"1\"")
+        .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("reason", "enrolled as a legacy resource")).exchange().expectStatus().isOk();
+    String result = jdbc.sql("SELECT payload::text FROM request_artifact WHERE request_id = :r AND artifact_type = 'EXECUTION_RESULT'").param("r", creation)
+        .query(String.class).single();
+    java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"incarnationId\"\\s*:\\s*\\{\\s*\"string\"\\s*:\\s*\"([^\"]+)\"").matcher(result);
+    assertThat(m.find()).as("the backend reports the lifetime it created").isTrue();
+    String incarnation = m.group(1);
+    jdbc.sql("""
+        INSERT INTO resource_exemption (id, team_id, resource_type, resource_key, incarnation_id, original_repository_id, evidence_reference, created_at)
+        VALUES ('rex-it-2', 'team-a', 'TOPIC', :key, :inc, 'repo-retention', 'enrolment-ticket-2', now())""")
+        .param("key", "development/" + name).param("inc", incarnation).update();
+    jdbc.sql("""
+        INSERT INTO resource_exemption_rule (id, resource_exemption_id, policy_id, policy_semantics_version, constraint_key, property_path,
+          comparison_strategy, tolerated_condition, valid_from, updated_at)
+        VALUES ('rule-it-2', 'rex-it-2', 'TOPIC_RETENTION_LIMIT', '1', 'MAX_RETENTION', '/configuration/retention.ms', 'MAXIMUM_BOUND',
+          cast(:c as jsonb), now() - interval '1 day', now())""").param("c", "{\"schemaVersion\": 1, \"value\": " + 30 * day + "}").update();
+    java.util.function.Supplier<String> rule = () -> jdbc.sql(
+        "SELECT status || '/' || (tolerated_condition ->> 'value') || '/' || revision FROM resource_exemption_rule WHERE id = 'rule-it-2'").query(String.class).single();
+
+    // A07: 30 to 20 days is an improvement. It is allowed under the exemption, and once the backend has confirmed the
+    // update the bound follows it down. Until then nothing changes: an ALLOW is not evidence of execution.
+    String improve = (String) submitAccepted(DEV, declared.apply(20)).get("requestId");
+    awaitStatus(improve, "COMPLETED");
+    assertThat(findingsOf(improve)).contains("ACTION_PLAN:TOPIC_RETENTION_LIMIT:EXEMPTED:UPDATE:development/" + name);
+    await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(rule.get()).isEqualTo("ACTIVE/" + 20 * day + "/2"));
+    assertThat(jdbc.sql("SELECT change_summary::text FROM audit_event WHERE request_id = :r AND action = 'RESOURCE_EXEMPTION_TIGHTENED'").param("r", improve)
+        .query(String.class).single()).contains("rule-it-2").contains(String.valueOf(30 * day)).contains(String.valueOf(20 * day));
+    assertThat(jdbc.sql("SELECT work_type || ':' || status FROM governance_work_item WHERE request_id = :r AND work_type = 'RECONCILE_EXEMPTIONS'").param("r", improve)
+        .query(String.class).list()).containsExactly("RECONCILE_EXEMPTIONS:DONE");
+
+    // The same improvement again is a no-op plan: nothing to confirm, nothing changes.
+    awaitStatus((String) submitAccepted(DEV, declared.apply(20)).get("requestId"), "COMPLETED");
+    assertThat(rule.get()).isEqualTo("ACTIVE/" + 20 * day + "/2");
+
+    // Back to 25 days is a regression against the tightened bound: the plan is rejected and the bound stays.
+    String regress = (String) submitAccepted(DEV, declared.apply(25)).get("requestId");
+    awaitStatus(regress, "PLAN_REJECTED");
+    assertThat(findingsOf(regress)).contains("ACTION_PLAN:TOPIC_RETENTION_LIMIT:BLOCKING:UPDATE:development/" + name);
+    assertThat(rule.get()).isEqualTo("ACTIVE/" + 20 * day + "/2");
+
+    // A09: 7 days is compliant. No rule reports the retention any more; the confirmed update remediates the rule and,
+    // as it was the only one, retires the exemption.
+    String comply = (String) submitAccepted(DEV, declared.apply(7)).get("requestId");
+    awaitStatus(comply, "COMPLETED");
+    await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(rule.get()).startsWith("REMEDIATED/"));
+    assertThat(jdbc.sql("SELECT status FROM resource_exemption WHERE id = 'rex-it-2'").query(String.class).single()).isEqualTo("RETIRED");
+    assertThat(jdbc.sql("SELECT count(*) FROM audit_event WHERE request_id = :r AND action = 'RESOURCE_EXEMPTION_RULE_REMEDIATED'").param("r", comply)
+        .query(Long.class).single()).isEqualTo(1L);
+
+    // A later recurrence finds no exemption: the retention is an ordinary violation again, refused at admission.
+    submit(DEV, declared.apply(20), "retention-" + UUID.randomUUID()).expectStatus().isEqualTo(422)
+        .expectBody().jsonPath("$.violations[0].policyId").isEqualTo("TOPIC_RETENTION_LIMIT").jsonPath("$.violations[0].disposition").isEqualTo("BLOCKING");
   }
 }

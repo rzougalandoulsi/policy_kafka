@@ -1142,6 +1142,14 @@
    ],
    "tests": [
     {
+     "file": "tests/exceptions_test.rego",
+     "test": "test_a_plan_that_makes_the_resource_compliant_proposes_remediation"
+    },
+    {
+     "file": "tests/exceptions_test.rego",
+     "test": "test_deleting_the_resource_proposes_retiring_its_exemption_rules"
+    },
+    {
      "file": "tests/resources_test.rego",
      "test": "test_retention_from_field_or_config"
     },
@@ -1520,7 +1528,7 @@
   "fixtures": 10,
   "hardDenies": 2,
   "policies": 21,
-  "tests": 88,
+  "tests": 90,
   "withoutLocation": []
  },
  "testFiles": [
@@ -1590,6 +1598,8 @@
     "test_recreated_resource_gets_no_legacy_exemption",
     "test_exemption_must_be_in_force_and_of_this_team",
     "test_legacy_retention_may_improve_but_not_regress",
+    "test_a_plan_that_makes_the_resource_compliant_proposes_remediation",
+    "test_deleting_the_resource_proposes_retiring_its_exemption_rules",
     "test_drift_does_not_enlarge_the_exemption",
     "test_unlimited_retention_is_never_an_improvement",
     "test_a_compliant_value_raises_no_finding",

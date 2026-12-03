@@ -289,6 +289,14 @@ approved case is the `REVALIDATE_APPROVAL` work item (`governance_work_item`).
 - **Shutdown**: the executor stops accepting jobs and waits up to 20 s for running ones; in the `openshift` profile
   acquired jobs are handed back (`unlock-owned-jobs`) and replicas take turns acquiring (`global-acquire-lock-enabled`).
 
+## Resource exemption lifecycle
+Exemption rules change only from confirmed execution results. To see why a rule did or did not change after a
+request: `SELECT action, change_summary FROM audit_event WHERE request_id = '<id>' AND action LIKE 'RESOURCE_EXEMPTION%'`.
+`RESOURCE_EXEMPTION_UPDATE_NOT_CONFIRMED` carries the reason: the action failed or has no result, the backend reported
+another incarnation or another value, or the rule changed after the evaluation (`RULE_CHANGED_SINCE_EVALUATION`; the
+next plan on that resource proposes again). A `RECONCILE_EXEMPTIONS` work item that is `BLOCKED` did not run: the rules
+are unchanged, which is the safe side (a bound that was not tightened still refuses anything worse than before).
+
 ## Execution recovery
 A request in `RECOVERY_REQUIRED` (reason code `EXECUTION_OUTCOME_UNKNOWN`) had its execution command dispatched and
 Governance does not know what became of it. Its team's slot is kept on purpose: every other apply request of the team

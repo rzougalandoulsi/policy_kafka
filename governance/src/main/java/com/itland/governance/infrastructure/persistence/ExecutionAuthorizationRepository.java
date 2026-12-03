@@ -64,6 +64,12 @@ public class ExecutionAuthorizationRepository {
         .query(mapper).optional();
   }
 
+  /** The authorization under which a plan was dispatched, whatever became of it. */
+  public Optional<ExecutionAuthorization> findLatestByPlan(String planId) {
+    return jdbc.sql("SELECT * FROM execution_authorization WHERE plan_id = :p ORDER BY issued_at DESC, id DESC LIMIT 1").param("p", planId)
+        .query(mapper).optional();
+  }
+
   public List<ExecutionAuthorization> findLiveByRequest(String requestId) {
     return jdbc.sql("SELECT * FROM execution_authorization WHERE request_id = :r AND status IN " + LIVE).param("r", requestId).query(mapper).list();
   }

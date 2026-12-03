@@ -107,6 +107,14 @@ public class PolicyEvaluationRepository {
     return s == null || s.length() <= 2000 ? s : s.substring(0, 2000);
   }
 
+  /** The final OPA result of an evaluation exactly as it was returned, when it is still stored. */
+  public java.util.Optional<String> finalResult(String evaluationId) {
+    return jdbc.sql("""
+        SELECT a.payload::text FROM policy_evaluation e JOIN request_artifact a ON a.id = e.final_result_artifact_id
+        WHERE e.id = :id AND a.payload IS NOT NULL
+        """).param("id", evaluationId).query(String.class).optional();
+  }
+
   public List<EvaluationRow> findByRequest(String requestId) {
     return jdbc.sql("SELECT * FROM policy_evaluation WHERE request_id = :r ORDER BY evaluation_time, id").param("r", requestId)
         .query((rs, i) -> new EvaluationRow(rs.getString("id"), rs.getString("request_id"), rs.getString("plan_id"), rs.getString("stage"),

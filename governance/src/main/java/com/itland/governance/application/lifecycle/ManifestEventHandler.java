@@ -84,6 +84,7 @@ public class ManifestEventHandler {
   private final com.itland.governance.application.teams.TeamRegistrationService registrations;
   private final com.itland.governance.application.exceptions.GrantFreshnessGuard grantGuard;
   private final com.itland.governance.application.execution.ExecutionCoordinator execution;
+  private final com.itland.governance.infrastructure.persistence.WorkItemRepository work;
 
   public ManifestEventHandler(ManifestRequestRepository requests, ProposedPlanRepository plans, DecisionRepository decisions,
                               PolicyEvaluationService evaluation, ApprovalWorkflowService approvals, ManifestCommandPublisher publisher,
@@ -93,7 +94,9 @@ public class ManifestEventHandler {
                               com.itland.governance.configuration.GovernanceProperties properties,
                               com.itland.governance.application.teams.TeamRegistrationService registrations,
                               com.itland.governance.application.exceptions.GrantFreshnessGuard grantGuard,
-                              com.itland.governance.application.execution.ExecutionCoordinator execution) {
+                              com.itland.governance.application.execution.ExecutionCoordinator execution,
+                              com.itland.governance.infrastructure.persistence.WorkItemRepository work) {
+    this.work = work;
     this.execution = execution;
     this.registrations = registrations;
     this.grantGuard = grantGuard;
@@ -577,8 +580,16 @@ public class ManifestEventHandler {
     requestPlans.mark(event.getPlanId() == null ? request.planId() : event.getPlanId(), planStatus, now);
     if (target == RequestStatus.COMPLETED || target == RequestStatus.FAILED) {
       // What the backend confirmed, per action, exactly as reported.
-      artifacts.insert(request.id(), RequestArtifact.Type.EXECUTION_RESULT, ManifestEvent.class.getName(), event.getContractVersion(), 1,
+      String resultArtifactId = artifacts.insert(request.id(), RequestArtifact.Type.EXECUTION_RESULT, ManifestEvent.class.getName(), event.getContractVersion(), 1,
           Digests.sha256(AvroJson.encode(event)), AvroJson.encode(event), now);
+      // Exemptions are tightened or ended from this evidence, per action, as work of its own: a partial failure
+      // changes only what its successful actions confirm.
+      String executedPlan = event.getPlanId() == null ? request.planId() : event.getPlanId();
+      if (executedPlan != null) {
+        work.enqueue(com.itland.governance.application.exceptions.ResourceExemptionLifecycleService.workKey(resultArtifactId), request.id(),
+            com.itland.governance.domain.request.WorkItem.Type.RECONCILE_EXEMPTIONS,
+            Map.of("executionResultArtifactId", resultArtifactId, "planId", executedPlan), now);
+      }
     }
     approvals.cancel(request.id(), "Request ended: " + target);
     reservations.release(request.id(), target.name());
