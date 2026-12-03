@@ -28,12 +28,21 @@ public class MetricsRefreshJob {
   private final ManagementService management;
   private final Blocking blocking;
   private final Clock clock;
+  private final com.itland.governance.infrastructure.persistence.WorkItemRepository work;
+  private final com.itland.governance.infrastructure.persistence.PolicyReleaseRecordRepository releases;
+  private final String realm;
 
   public MetricsRefreshJob(GovernanceMetrics metrics, ApprovalRepository approvals, OutboxRepository outbox, InboxRepository inbox,
                            DeadLetterRepository deadLetters, RuntimeService runtime,
                            ManagementService management, Blocking blocking, Clock clock,
                            com.itland.governance.infrastructure.persistence.TeamExecutionSlotRepository slots,
-                           com.itland.governance.infrastructure.persistence.ExecutionAuthorizationRepository authorizations) {
+                           com.itland.governance.infrastructure.persistence.ExecutionAuthorizationRepository authorizations,
+                           com.itland.governance.infrastructure.persistence.WorkItemRepository work,
+                           com.itland.governance.infrastructure.persistence.PolicyReleaseRecordRepository releases,
+                           @org.springframework.beans.factory.annotation.Value("${governance.opa.deployment-realm:local}") String realm) {
+    this.work = work;
+    this.releases = releases;
+    this.realm = realm;
     this.slots = slots;
     this.authorizations = authorizations;
     this.metrics = metrics;
@@ -62,6 +71,14 @@ public class MetricsRefreshJob {
       metrics.slotsHeld(slots.countByState(com.itland.governance.domain.execution.TeamExecutionSlot.State.HELD));
       metrics.slotsInRecovery(slots.countByState(com.itland.governance.domain.execution.TeamExecutionSlot.State.RECOVERY_REQUIRED));
       metrics.slotWaiters(slots.countWaiters());
+      java.time.Instant now = clock.instant();
+      metrics.workPending(work.countPending());
+      metrics.workBlocked(work.countByStatus(com.itland.governance.domain.request.WorkItem.Status.BLOCKED));
+      metrics.workOldestSeconds(work.oldestDueAgeSeconds(now));
+      metrics.outboxOldestSeconds(outbox.oldestPendingAgeSeconds(now));
+      var selection = releases.selection(realm);
+      metrics.policyRelease(selection.map(x -> x.releaseId()).orElse(null),
+          selection.map(x -> java.time.Duration.between(x.selectedAt(), now).toSeconds()).orElse(null));
       metrics.executionsUnknown(authorizations.countByStatus(com.itland.governance.domain.execution.ExecutionAuthorization.Status.OUTCOME_UNKNOWN));
     });
   }

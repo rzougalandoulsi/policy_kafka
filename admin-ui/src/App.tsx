@@ -1,8 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Outlet, Route, Routes } from 'react-router-dom';
 import { Toaster } from 'sonner';
 import { AuthProvider } from '@/auth/AuthProvider';
-import { RequireAuth, RequireReader } from '@/auth/guards';
+import { RequireAuth, RequireConsole, RequireReader } from '@/auth/guards';
 import { AppShell } from '@/components/layout/AppShell';
 import { ApiError } from '@/api/client';
 import { LoginPage } from '@/pages/LoginPage';
@@ -20,6 +20,13 @@ import { AuditPage } from '@/pages/audit/AuditPage';
 import { TeamsPage } from '@/pages/teams/TeamsPage';
 import { TeamDetailPage } from '@/pages/teams/TeamDetailPage';
 import { ShadowFindingsPage } from '@/pages/shadow/ShadowFindingsPage';
+import { ApprovalsPage } from '@/pages/approvals/ApprovalsPage';
+import { ApprovalDetailPage } from '@/pages/approvals/ApprovalDetailPage';
+import { RequestLookupPage } from '@/pages/requests/RequestLookupPage';
+import { RequestDetailPage } from '@/pages/requests/RequestDetailPage';
+import { ResourceExemptionsPage } from '@/pages/resource-exemptions/ResourceExemptionsPage';
+import { ResourceExemptionDetailPage } from '@/pages/resource-exemptions/ResourceExemptionDetailPage';
+import { ReleasesPage } from '@/pages/releases/ReleasesPage';
 
 export function createQueryClient() {
   return new QueryClient({
@@ -49,24 +56,41 @@ export function AppRoutes() {
       <Route
         element={
           <RequireAuth>
-            <RequireReader>
+            <RequireConsole>
               <AppShell />
-            </RequireReader>
+            </RequireConsole>
           </RequireAuth>
         }
       >
-        <Route index element={<OverviewPage />} />
-        <Route path="teams" element={<TeamsPage />} />
-        <Route path="teams/:teamId" element={<TeamDetailPage />} />
-        <Route path="shadow-findings" element={<ShadowFindingsPage />} />
-        <Route path="exceptions" element={<ExceptionsPage />} />
-        <Route path="exceptions/:id" element={<ExceptionDetailPage />} />
-        <Route path="policy-configurations" element={<PolicyConfigPage />} />
-        <Route path="policy-configurations/new" element={<NewPolicyConfigPage />} />
-        <Route path="policy-configurations/:id" element={<PolicyConfigDetailPage />} />
-        <Route path="policy-bundles" element={<BundlesPage />} />
-        <Route path="approval-rules" element={<ApprovalRulesPage />} />
-        <Route path="audit" element={<AuditPage />} />
+        {/* Approvers, auditors and admins: approval cases and the requests behind them. */}
+        <Route path="approvals" element={<ApprovalsPage />} />
+        <Route path="approvals/:approvalId" element={<ApprovalDetailPage />} />
+        <Route path="requests" element={<RequestLookupPage />} />
+        <Route path="requests/:requestId" element={<RequestDetailPage />} />
+        {/* Auditors and admins only. */}
+        <Route
+          element={
+            <RequireReader>
+              <Outlet />
+            </RequireReader>
+          }
+        >
+          <Route index element={<OverviewPage />} />
+          <Route path="teams" element={<TeamsPage />} />
+          <Route path="teams/:teamId" element={<TeamDetailPage />} />
+          <Route path="shadow-findings" element={<ShadowFindingsPage />} />
+          <Route path="exceptions" element={<ExceptionsPage />} />
+          <Route path="exceptions/:id" element={<ExceptionDetailPage />} />
+          <Route path="resource-exemptions" element={<ResourceExemptionsPage />} />
+          <Route path="resource-exemptions/:id" element={<ResourceExemptionDetailPage />} />
+          <Route path="policy-configurations" element={<PolicyConfigPage />} />
+          <Route path="policy-configurations/new" element={<NewPolicyConfigPage />} />
+          <Route path="policy-configurations/:id" element={<PolicyConfigDetailPage />} />
+          <Route path="policy-bundles" element={<BundlesPage />} />
+          <Route path="releases" element={<ReleasesPage />} />
+          <Route path="approval-rules" element={<ApprovalRulesPage />} />
+          <Route path="audit" element={<AuditPage />} />
+        </Route>
         <Route path="*" element={<NotFoundPage />} />
       </Route>
     </Routes>

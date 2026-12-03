@@ -36,10 +36,22 @@ export interface Entitlements {
   isAuditor: boolean;
   canRead: boolean;
   canWrite: boolean;
+  /** Holds the approver role (TeamAuthorization.isApprover). */
+  isApprover: boolean;
+  /** Approval cases and the requests behind them: approvers, auditors and admins (ApprovalWorkflowService.list). */
+  canSeeApprovals: boolean;
 }
 
 export function entitlements(session: Session | null, cfg: UiConfig): Entitlements {
   const isAdmin = !!session?.roles.includes(cfg.adminRole);
   const isAuditor = isAdmin || !!session?.roles.includes(cfg.auditorRole);
-  return { isAdmin, isAuditor, canRead: isAuditor, canWrite: isAdmin };
+  const isApprover = !!session?.roles.includes(cfg.approverRole);
+  return {
+    isAdmin,
+    isAuditor,
+    canRead: isAuditor,
+    canWrite: isAdmin,
+    isApprover,
+    canSeeApprovals: isApprover || isAuditor,
+  };
 }

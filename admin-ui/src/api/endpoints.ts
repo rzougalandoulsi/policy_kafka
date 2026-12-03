@@ -1,5 +1,25 @@
-import { apiFetch } from './client';
+import { apiFetch, ifMatch } from './client';
 import type {
+  ActiveRelease,
+  AllocatePrefixBody,
+  ApprovalCaseView,
+  ApprovalDecisionBody,
+  ApprovalDetail,
+  ApprovalQuery,
+  CurrentPlan,
+  FindingsPage,
+  FindingsQuery,
+  GovernanceDecision,
+  OverrideChange,
+  PatchTeamGovernanceBody,
+  PlanAttempt,
+  PrefixChange,
+  QuotaDefinition,
+  QuotaOverrideBody,
+  ReleaseRecord,
+  RequestView,
+  ResourceExemption,
+  TeamGovernanceView,
   ApprovalConfiguration,
   AuditEntry,
   AuditQuery,
@@ -66,6 +86,8 @@ export const bundlesApi = {
 };
 
 export const releasesApi = {
+  list: () => apiFetch<ReleaseRecord[]>(`${ADMIN}/policy-releases`),
+  active: () => apiFetch<ActiveRelease>(`${ADMIN}/policy-releases/active`),
   current: () => apiFetch<RevisionDiagnostics>(`${ADMIN}/policy-releases/current`),
   activate: (versionIds: string[]) =>
     apiFetch<PolicyReleaseActivation>(`${ADMIN}/policy-releases`, { method: 'POST', body: { versionIds } }),
@@ -106,4 +128,81 @@ export const teamsApi = {
 
 export const shadowApi = {
   list: (q: ShadowFindingQuery = {}) => apiFetch<ShadowFinding[]>(`${ADMIN}/shadow-findings`, { query: { ...q } }),
+};
+
+/**
+ * Version-checked team governance (TeamGovernanceAdminController). Every change carries the team revision the page
+ * read in If-Match; the API answers 412 REVISION_MISMATCH when the team changed in between.
+ */
+export const teamGovernanceApi = {
+  get: (teamId: string) => apiFetch<TeamGovernanceView>(`${ADMIN}/teams/${encodeURIComponent(teamId)}/governance`),
+  patch: (teamId: string, revision: number, body: PatchTeamGovernanceBody) =>
+    apiFetch<TeamGovernanceView>(`${ADMIN}/teams/${encodeURIComponent(teamId)}/governance`, {
+      method: 'PATCH',
+      body,
+      headers: ifMatch(revision),
+    }),
+  allocatePrefix: (teamId: string, revision: number, body: AllocatePrefixBody) =>
+    apiFetch<PrefixChange>(`${ADMIN}/teams/${encodeURIComponent(teamId)}/prefixes`, {
+      method: 'POST',
+      body,
+      headers: ifMatch(revision),
+    }),
+  revokePrefix: (teamId: string, revision: number, prefixId: string, reason?: string) =>
+    apiFetch<PrefixChange>(
+      `${ADMIN}/teams/${encodeURIComponent(teamId)}/prefixes/${encodeURIComponent(prefixId)}`,
+      { method: 'DELETE', query: { reason }, headers: ifMatch(revision) },
+    ),
+  quotaDefinitions: () => apiFetch<QuotaDefinition[]>(`${ADMIN}/quotas`),
+  putOverride: (teamId: string, revision: number, metric: string, body: QuotaOverrideBody) =>
+    apiFetch<OverrideChange>(`${ADMIN}/teams/${encodeURIComponent(teamId)}/quotas/${encodeURIComponent(metric)}`, {
+      method: 'PUT',
+      body,
+      headers: ifMatch(revision),
+    }),
+  revokeOverride: (teamId: string, revision: number, metric: string, scopeKey: string, reason?: string) =>
+    apiFetch<void>(`${ADMIN}/teams/${encodeURIComponent(teamId)}/quotas/${encodeURIComponent(metric)}`, {
+      method: 'DELETE',
+      query: { scopeKey, reason },
+      headers: ifMatch(revision),
+    }),
+};
+
+export const resourceExemptionsApi = {
+  list: (q: { teamId?: string; status?: string } = {}) =>
+    apiFetch<ResourceExemption[]>(`${ADMIN}/resource-exemptions`, { query: q }),
+  get: (id: string) => apiFetch<ResourceExemption>(`${ADMIN}/resource-exemptions/${encodeURIComponent(id)}`),
+  revoke: (id: string, revision: number, reason: string) =>
+    apiFetch<ResourceExemption>(`${ADMIN}/resource-exemptions/${encodeURIComponent(id)}/revoke`, {
+      method: 'POST',
+      body: { reason },
+      headers: ifMatch(revision),
+    }),
+};
+
+const APPROVALS = '/api/v1/approvals';
+
+export const approvalsApi = {
+  list: (q: ApprovalQuery = {}) => apiFetch<ApprovalCaseView[]>(APPROVALS, { query: { ...q } }),
+  get: (id: string) => apiFetch<ApprovalDetail>(`${APPROVALS}/${encodeURIComponent(id)}`),
+  /** The same key with the same body returns the recorded result; with another body it is a 409. */
+  decide: (id: string, body: ApprovalDecisionBody, idempotencyKey: string) =>
+    apiFetch<ApprovalDetail>(`${APPROVALS}/${encodeURIComponent(id)}/decisions`, {
+      method: 'POST',
+      body,
+      headers: { 'Idempotency-Key': idempotencyKey },
+    }),
+};
+
+const REQUESTS = '/api/v2/requests';
+
+export const requestsApi = {
+  get: (id: string) => apiFetch<RequestView>(`${REQUESTS}/${encodeURIComponent(id)}`),
+  plans: (id: string) => apiFetch<PlanAttempt[]>(`${REQUESTS}/${encodeURIComponent(id)}/plans`),
+  plan: (id: string) => apiFetch<CurrentPlan>(`${REQUESTS}/${encodeURIComponent(id)}/plan`),
+  decisions: (id: string) => apiFetch<GovernanceDecision[]>(`${REQUESTS}/${encodeURIComponent(id)}/decisions`),
+  findings: (id: string, q: FindingsQuery = {}) =>
+    apiFetch<FindingsPage>(`${REQUESTS}/${encodeURIComponent(id)}/findings`, { query: { ...q } }),
+  cancel: (id: string, reason?: string) =>
+    apiFetch<RequestView>(`${REQUESTS}/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: { reason } }),
 };

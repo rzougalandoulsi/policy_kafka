@@ -75,8 +75,6 @@ public record GovernanceProperties(
       /** How long an AUTHORIZE_PLAN stays valid for the Orchestrator to release it . */
       @DefaultValue("PT15M") Duration authorizationValidity,
       @DefaultValue("PT72H") Duration defaultApprovalTtl,
-      @DefaultValue("3") int maxEvaluationAttempts,
-      @DefaultValue("30s") Duration evaluationRetryBackoff,
       /** Plan attempts per request: a plan the Orchestrator reports stale is replaced by a new one until this many were tried. */
       @DefaultValue("3") int maxPlanAttempts,
       /** How long the evidence of an approved case may still satisfy a requirement at a later evaluation. */

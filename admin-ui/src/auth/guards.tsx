@@ -12,10 +12,18 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
-/** Read access needs the auditor role (admins are auditors). */
+/** The console is open to auditors and admins (every page) and to approvers (approvals and requests only). */
+export function RequireConsole({ children }: { children: ReactNode }) {
+  const { entitlements } = useAuth();
+  if (!entitlements.canRead && !entitlements.canSeeApprovals) return <Navigate to="/forbidden" replace />;
+  return <>{children}</>;
+}
+
+/** Read access needs the auditor role (admins are auditors). An approver without it is sent to the approvals. */
 export function RequireReader({ children }: { children: ReactNode }) {
   const { entitlements } = useAuth();
-  if (!entitlements.canRead) return <Navigate to="/forbidden" replace />;
+  if (!entitlements.canRead)
+    return <Navigate to={entitlements.canSeeApprovals ? '/approvals' : '/forbidden'} replace />;
   return <>{children}</>;
 }
 

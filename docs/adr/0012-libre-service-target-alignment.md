@@ -46,8 +46,8 @@ edited accordingly.
   `quota_reservation` and the usage classes are removed once the plan response carries usage facts and the team
   execution slot exists (Phase 6). Until then they stay in place. Done on 2026-12-03, with the consequence chosen by
   the user that the quota, repository ownership and resource conflict checks are decided at the plan stage (no
-  context query at admission): a submission is no longer refused synchronously for them. The tables themselves are
-  dropped with the other superseded tables in Phase 7.
+  context query at admission): a submission is no longer refused synchronously for them. The tables themselves were
+  dropped in Phase 7 (V17) with `approval_request`, `approval_decision` and `team_configuration`.
 - **Status names.** The internal status names stay until `/api/v1` is retired (user decision of 2026-12-03); `/api/v2`
   already answers with the target names through the projection. Two statuses were added, `EXECUTING` and
   `RECOVERY_REQUIRED`.
@@ -58,7 +58,13 @@ edited accordingly.
 - **ADR 0011**: the legacy and shadow engine modes and the synchronous release are removed in Phase 5; approval
   requirements come from OPA. `approval_configuration` was kept after all, as the source of the default approver
   settings handed to the policies (`approvals.defaults`): the admin console edits it, and it goes with
-  `policy_configuration` when the console is reworked (Phase 7).
+  `policy_configuration` when the console is reworked (Phase 7). Phase 7 kept both tables and their console pages:
+  replacing them by static bundle data would make every parameter change a policy release, which is a product
+  decision still open. They are versioned, audited and part of the configuration recheck before authorization.
+- **Phase 7 hardening.** Size limits are explicit refusals or explicit technical errors, never truncation
+  (`governance.limits.*`). Evidence retention is off unless a duration is configured (`governance.retention.evidence`);
+  the purge keeps digests and never touches unfinished requests. `team_configuration_history` is kept (the team
+  history endpoint serves it).
 - The OPA contract moves to major 3 (two documents, `evaluation/violations` and `evaluation/decision`); all six
   bundles move in one release (ADR 0007).
 - Production use of resource exemptions waits for the real backend to prove incarnation continuity; without an

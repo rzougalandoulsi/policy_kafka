@@ -59,6 +59,8 @@ public class ManifestSubmissionService {
   private final Blocking blocking;
   private final Clock clock;
   private final RequestArtifactRepository artifacts;
+  private final com.itland.governance.configuration.GovernanceLimits limits;
+  private final com.itland.governance.infrastructure.observability.GovernanceMetrics metrics;
   private final WorkItemRepository work;
   private final Json json;
 
@@ -74,7 +76,11 @@ public class ManifestSubmissionService {
                                    RequestArtifactRepository artifacts, WorkItemRepository work, Json json,
                                    com.itland.governance.application.teams.TeamGovernanceService teams,
                                    com.itland.governance.application.exceptions.GrantFreshnessGuard grantGuard,
-                                   com.itland.governance.application.execution.ExecutionCoordinator execution) {
+                                   com.itland.governance.application.execution.ExecutionCoordinator execution,
+                                   com.itland.governance.configuration.GovernanceLimits limits,
+                                   com.itland.governance.infrastructure.observability.GovernanceMetrics metrics) {
+    this.limits = limits;
+    this.metrics = metrics;
     this.execution = execution;
     this.teams = teams;
     this.grantGuard = grantGuard;
@@ -127,6 +133,11 @@ public class ManifestSubmissionService {
   }
 
   private void validateAndAuthorize(CallerContext caller, Manifest manifest) {
+    long size = json.write(manifest).getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+    if (size > limits.maxManifestBytes()) {
+      metrics.recordLimitExceeded("manifest");
+      throw new SubmissionExceptions.ManifestTooLargeException(size, limits.maxManifestBytes());
+    }
     List<String> errors = ManifestValidator.validate(manifest);
     if (!errors.isEmpty()) {
       throw new SubmissionExceptions.ManifestValidationException(errors);

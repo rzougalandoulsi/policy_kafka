@@ -28,8 +28,23 @@ public class ApiExceptionHandler {
     return ResponseEntity.badRequest().body(new ApiError("MANIFEST_INVALID", "Manifest failed structural validation", Instant.now(), e.errors(), Map.of()));
   }
 
+  @ExceptionHandler(SubmissionExceptions.ManifestTooLargeException.class)
+  public ResponseEntity<ApiError> manifestTooLarge(SubmissionExceptions.ManifestTooLargeException e) {
+    return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE)
+        .body(new ApiError("MANIFEST_TOO_LARGE", e.getMessage(), Instant.now(), List.of(), Map.of("size", e.size(), "limit", e.limit())));
+  }
+
+  /** A body larger than the buffer limit (spring.codec.max-in-memory-size), whatever the endpoint. */
+  @ExceptionHandler(org.springframework.core.io.buffer.DataBufferLimitException.class)
+  public ResponseEntity<ApiError> bodyTooLarge(org.springframework.core.io.buffer.DataBufferLimitException e) {
+    return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE).body(ApiError.of("PAYLOAD_TOO_LARGE", "The request body exceeds the size limit"));
+  }
+
   @ExceptionHandler({WebExchangeBindException.class, ServerWebInputException.class, IllegalArgumentException.class})
   public ResponseEntity<ApiError> badRequest(Exception e) {
+    for (Throwable t = e; t != null; t = t.getCause()) {
+      if (t instanceof org.springframework.core.io.buffer.DataBufferLimitException limit) return bodyTooLarge(limit);
+    }
     List<String> errors = e instanceof WebExchangeBindException b
         ? b.getFieldErrors().stream().map(f -> f.getField() + ": " + f.getDefaultMessage()).toList()
         : List.of(e.getMessage() == null ? "invalid request" : e.getMessage());

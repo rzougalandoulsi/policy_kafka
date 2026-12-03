@@ -41,6 +41,37 @@ public class RequestArtifactRepository {
     return id;
   }
 
+  /**
+   * Gives a retention date to the evidence of finished requests that has none yet: the time the request ended plus
+   * {@code retention}. Returns how many artifacts were dated.
+   */
+  public int stampRetention(java.util.Collection<String> terminalStatuses, java.time.Duration retention, int limit) {
+    return jdbc.sql("""
+        UPDATE request_artifact a SET retain_until = r.updated_at + make_interval(secs => :seconds)
+        FROM governance_request r
+        WHERE r.id = a.request_id AND a.id IN (
+          SELECT x.id FROM request_artifact x JOIN governance_request y ON y.id = x.request_id
+          WHERE x.retain_until IS NULL AND x.purged_at IS NULL AND y.status IN (:terminal)
+          LIMIT :limit FOR UPDATE OF x SKIP LOCKED)
+        """).param("seconds", (double) retention.toSeconds()).param("terminal", terminalStatuses).param("limit", limit).update();
+  }
+
+  /**
+   * Controlled purge: removes the content of evidence past its retention date and keeps the row (digest, type, size,
+   * identity) with {@code purged_at}. Only for finished requests with no work left to do, so nothing needed for a
+   * recovery, an approval or an exemption reconciliation is ever removed.
+   */
+  public int purgeExpired(java.util.Collection<String> terminalStatuses, Instant now, int limit) {
+    return jdbc.sql("""
+        UPDATE request_artifact SET payload = NULL, storage_ref = NULL, purged_at = :now
+        WHERE id IN (
+          SELECT a.id FROM request_artifact a JOIN governance_request r ON r.id = a.request_id
+          WHERE a.purged_at IS NULL AND a.retain_until IS NOT NULL AND a.retain_until <= :now AND r.status IN (:terminal)
+            AND NOT EXISTS (SELECT 1 FROM governance_work_item w WHERE w.request_id = a.request_id AND w.status <> 'DONE')
+          LIMIT :limit FOR UPDATE OF a SKIP LOCKED)
+        """).param("now", Jdbc.ts(now)).param("terminal", terminalStatuses).param("limit", limit).update();
+  }
+
   public Optional<RequestArtifact> findById(String id) {
     return jdbc.sql("SELECT * FROM request_artifact WHERE id = :id").param("id", id).query(MAPPER).optional();
   }

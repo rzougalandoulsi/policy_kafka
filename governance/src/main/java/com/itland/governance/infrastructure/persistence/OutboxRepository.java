@@ -74,6 +74,12 @@ public class OutboxRepository {
     return jdbc.sql("UPDATE kafka_outbox SET status = 'CANCELLED' WHERE request_id = :r AND status IN ('PENDING', 'BLOCKED')").param("r", requestId).update();
   }
 
+  /** Seconds since the oldest command still to publish was written; 0 when none. */
+  public long oldestPendingAgeSeconds(Instant now) {
+    return jdbc.sql("SELECT coalesce(extract(epoch FROM (:now - min(created_at))), 0)::bigint FROM kafka_outbox WHERE status = 'PENDING'")
+        .param("now", Jdbc.ts(now)).query(Long.class).single();
+  }
+
   public long countByStatus(String status) {
     return jdbc.sql("SELECT count(*) FROM kafka_outbox WHERE status = :s").param("s", status).query(Long.class).single();
   }

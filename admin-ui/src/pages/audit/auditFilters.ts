@@ -57,9 +57,16 @@ export function targetLink(targetType: string, targetId: string): string | null 
     case 'approval_configuration':
       return '/approval-rules';
     case 'policy_release':
-      return '/policy-bundles';
+      return '/releases';
     case 'team_configuration':
+    case 'team_governance_config':
       return `/teams/${encodeURIComponent(targetId)}`;
+    case 'resource_exemption':
+      return `/resource-exemptions/${encodeURIComponent(targetId)}`;
+    case 'approval_case':
+      return `/approvals/${encodeURIComponent(targetId)}`;
+    case 'manifest_request':
+      return `/requests/${encodeURIComponent(targetId)}`;
     case 'kafka_dead_letter':
       return '/audit#dead-letters';
     default:

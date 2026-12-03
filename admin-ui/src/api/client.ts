@@ -58,10 +58,12 @@ export function setUnauthorizedHandler(h: (() => void) | null) {
 export type Query = Record<string, string | number | boolean | null | undefined>;
 
 export interface RequestOptions {
-  method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
   query?: Query;
   signal?: AbortSignal;
+  /** Extra request headers, e.g. Idempotency-Key or If-Match. */
+  headers?: Record<string, string>;
   /** Base URL for tests; defaults to same-origin (nginx/vite proxy `/api`). */
   baseUrl?: string;
 }
@@ -81,6 +83,7 @@ export async function apiFetch<T>(path: string, opts: RequestOptions = {}): Prom
   const token = tokenProvider();
   if (token) headers.Authorization = `Bearer ${token}`;
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+  Object.assign(headers, opts.headers);
 
   let res: Response;
   try {
@@ -110,6 +113,22 @@ export async function apiFetch<T>(path: string, opts: RequestOptions = {}): Prom
   const error = new ApiError(res.status, body, res.statusText);
   if (res.status === 401) unauthorizedHandler?.();
   throw error;
+}
+
+/** `If-Match` value for a revision, in the form the API returns it as ETag: `"7"`. */
+export function ifMatch(revision: number): Record<string, string> {
+  return { 'If-Match': `"${revision}"` };
+}
+
+/** The stored revision moved since the page read it (HTTP 412 REVISION_MISMATCH). */
+export function isRevisionMismatch(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 412;
+}
+
+/** "CODE: message" for refusals whose code tells the user what happened (409 rule errors). */
+export function codedMessage(e: unknown): string {
+  if (!(e instanceof ApiError)) return describeError(e);
+  return `${e.code}: ${e.message}` + (e.errors.length ? ` (${e.errors.join('; ')})` : '');
 }
 
 /** Human-readable message for toasts. */

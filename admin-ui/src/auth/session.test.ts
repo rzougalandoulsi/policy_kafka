@@ -1,6 +1,6 @@
 import { entitlements, sessionFromToken } from './session';
 import { decodeJwtPayload, isExpired, stringSet } from './claims';
-import { ADMIN_TOKEN, AUDITOR_TOKEN, DEV_TOKEN, fakeJwt } from '@/test/fixtures';
+import { ADMIN_TOKEN, APPROVER_TOKEN, AUDITOR_TOKEN, DEV_TOKEN, fakeJwt } from '@/test/fixtures';
 import { testConfig } from '@/test/render';
 
 describe('claims', () => {
@@ -28,11 +28,21 @@ describe('entitlements', () => {
       isAuditor: true,
       canRead: true,
       canWrite: true,
+      isApprover: false,
+      canSeeApprovals: true,
     });
   });
   it('auditor is read-only', () => {
     const s = sessionFromToken(AUDITOR_TOKEN, 'token', testConfig);
     expect(entitlements(s, testConfig)).toMatchObject({ isAdmin: false, canRead: true, canWrite: false });
+  });
+  it('approvers see approvals without read access to the administration pages', () => {
+    const s = sessionFromToken(APPROVER_TOKEN, 'token', testConfig);
+    expect(entitlements(s, testConfig)).toMatchObject({
+      canRead: false,
+      isApprover: true,
+      canSeeApprovals: true,
+    });
   });
   it('plain developers have no access', () => {
     const s = sessionFromToken(DEV_TOKEN, 'token', testConfig);

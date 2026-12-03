@@ -12,8 +12,9 @@ export function ForbiddenPage() {
           <h1 className="text-lg font-semibold">No governance role</h1>
           <p className="text-sm text-muted">
             <span className="font-medium text-text">{session?.principalId}</span> is signed in but carries
-            none of the roles this console needs: <code>{config.auditorRole}</code> (read) or{' '}
-            <code>{config.adminRole}</code> (read and write).
+            none of the roles this console needs: <code>{config.auditorRole}</code> (read),{' '}
+            <code>{config.adminRole}</code> (read and write) or <code>{config.approverRole}</code>{' '}
+            (approvals).
           </p>
           <p className="text-sm text-muted">
             Roles present: {session?.roles.length ? session.roles.join(', ') : 'none'}.

@@ -9,7 +9,7 @@ export const handlers = [
     const url = new URL(request.url);
     const teamId = url.searchParams.get('teamId');
     const includeInactive = url.searchParams.get('includeInactive') === 'true';
-    const now = fx.NOW.getTime();
+    const now = Date.now();
     return HttpResponse.json(
       fx.exceptions.filter(
         (e) =>
@@ -90,6 +90,8 @@ export const handlers = [
       : HttpResponse.json(apiError('BAD_REQUEST', `No retired version of bundle ${bundle}`), { status: 400 });
   }),
   http.get(`${ADMIN}/policy-releases/current`, () => HttpResponse.json(fx.diagnostics)),
+  http.get(`${ADMIN}/policy-releases/active`, () => HttpResponse.json(fx.activeRelease)),
+  http.get(`${ADMIN}/policy-releases`, () => HttpResponse.json(fx.releaseRecords)),
   http.post(`${ADMIN}/policy-releases`, async ({ request }) => {
     const body = (await request.json()) as { versionIds: string[] };
     const chosen = body.versionIds.map((id) => fx.bundles.find((x) => x.id === id)).filter((x) => !!x);
@@ -150,7 +152,14 @@ export const handlers = [
     HttpResponse.json(
       params.teamId === 'team-a'
         ? fx.teamUsage
-        : { teamId: params.teamId, currentByEnvironment: {}, reservedByEnvironment: {}, repositories: [], reservations: [] },
+        : {
+            teamId: params.teamId,
+            currentByEnvironment: {},
+            asOfByEnvironment: {},
+            reservedByEnvironment: {},
+            repositories: [],
+            reservations: [],
+          },
     ),
   ),
   http.get(`${ADMIN}/teams/:teamId`, ({ params }) => {
@@ -180,7 +189,151 @@ export const handlers = [
       fx.shadowFindings.filter((f) => (!policyId || f.policyId === policyId) && (!teamId || f.teamId === teamId)),
     );
   }),
+
+  // ---- team governance: version-checked, the revision travels as ETag / If-Match
+  http.get(`${ADMIN}/teams/:teamId/governance`, ({ params }) =>
+    params.teamId === 'team-a'
+      ? HttpResponse.json(fx.teamGovernance, { headers: { ETag: `"${fx.teamGovernance.revision}"` } })
+      : HttpResponse.json(notFound(`Team ${String(params.teamId)} has no governance profile`), { status: 404 }),
+  ),
+  http.patch(`${ADMIN}/teams/:teamId/governance`, async ({ request }) => {
+    const stale = staleRevision(request);
+    if (stale) return stale;
+    const body = (await request.json()) as { status?: string };
+    return HttpResponse.json({ ...fx.teamGovernance, ...body, revision: fx.teamGovernance.revision + 1 });
+  }),
+  http.post(`${ADMIN}/teams/:teamId/prefixes`, async ({ request }) => {
+    const stale = staleRevision(request);
+    if (stale) return stale;
+    const body = (await request.json()) as { prefix: string; resourceType?: string };
+    return HttpResponse.json(
+      {
+        prefix: { ...fx.teamGovernance.prefixes[0], id: 'pfx-new', prefix: body.prefix, resourceType: body.resourceType ?? 'ALL' },
+        revision: fx.teamGovernance.revision + 1,
+        overlapsWithOtherTeams: [],
+      },
+      { status: 201 },
+    );
+  }),
+  http.delete(`${ADMIN}/teams/:teamId/prefixes/:prefixId`, ({ request, params }) => {
+    const stale = staleRevision(request);
+    if (stale) return stale;
+    const prefix = fx.teamGovernance.prefixes.find((p) => p.id === params.prefixId);
+    return HttpResponse.json({
+      prefix: { ...prefix, status: 'REVOKED', revokedAt: fx.NOW.toISOString() },
+      revision: fx.teamGovernance.revision + 1,
+      overlapsWithOtherTeams: [],
+    });
+  }),
+  http.get(`${ADMIN}/quotas`, () => HttpResponse.json(fx.quotaDefinitions)),
+  http.put(`${ADMIN}/teams/:teamId/quotas/:metric`, async ({ request, params }) => {
+    const stale = staleRevision(request);
+    if (stale) return stale;
+    const body = (await request.json()) as { scopeKey?: string; limit: number; reason: string };
+    return HttpResponse.json({
+      override: {
+        ...fx.teamGovernance.quotaOverrides[0],
+        id: 'qo-new',
+        metric: params.metric,
+        scopeKey: body.scopeKey ?? 'EACH_ENVIRONMENT',
+        limitValue: body.limit,
+        reason: body.reason,
+      },
+      revision: fx.teamGovernance.revision + 1,
+    });
+  }),
+  http.delete(`${ADMIN}/teams/:teamId/quotas/:metric`, ({ request }) => {
+    const stale = staleRevision(request);
+    return stale ?? new HttpResponse(null, { status: 204 });
+  }),
+
+  // ---- resource exemptions
+  http.get(`${ADMIN}/resource-exemptions`, ({ request }) => {
+    const url = new URL(request.url);
+    const teamId = url.searchParams.get('teamId');
+    const status = url.searchParams.get('status');
+    return HttpResponse.json(
+      fx.resourceExemptions.filter((e) => (!teamId || e.teamId === teamId) && (!status || e.status === status)),
+    );
+  }),
+  http.get(`${ADMIN}/resource-exemptions/:id`, ({ params }) => {
+    const e = fx.resourceExemptions.find((x) => x.id === params.id);
+    return e
+      ? HttpResponse.json(e, { headers: { ETag: `"${e.revision}"` } })
+      : HttpResponse.json(notFound(`Resource exemption ${String(params.id)} not found`), { status: 404 });
+  }),
+  http.post(`${ADMIN}/resource-exemptions/:id/revoke`, async ({ params, request }) => {
+    const e = fx.resourceExemptions.find((x) => x.id === params.id)!;
+    const body = (await request.json()) as { reason?: string };
+    return HttpResponse.json({
+      ...e,
+      status: 'REVOKED',
+      revision: e.revision + 1,
+      revokedAt: fx.NOW.toISOString(),
+      revokeReason: body.reason ?? null,
+    });
+  }),
+
+  // ---- approval cases
+  http.get('/api/v1/approvals', ({ request }) => {
+    const status = new URL(request.url).searchParams.get('status');
+    return HttpResponse.json(fx.approvals.filter((a) => !status || a.status === status));
+  }),
+  http.get('/api/v1/approvals/:id', ({ params }) =>
+    params.id === fx.APPROVAL_ID
+      ? HttpResponse.json(fx.approvalDetail)
+      : HttpResponse.json(notFound(`Approval ${String(params.id)} not found`), { status: 404 }),
+  ),
+  http.post('/api/v1/approvals/:id/decisions', () => HttpResponse.json(fx.approvalDetail)),
+
+  // ---- requests (API v2)
+  http.get('/api/v2/requests/:id', ({ params }) =>
+    params.id === fx.REQUEST_ID
+      ? HttpResponse.json(fx.requestView)
+      : HttpResponse.json(notFound(`Request ${String(params.id)} not found`), { status: 404 }),
+  ),
+  http.get('/api/v2/requests/:id/plans', () => HttpResponse.json(fx.planAttempts)),
+  http.get('/api/v2/requests/:id/plan', () => HttpResponse.json(fx.currentPlan)),
+  http.get('/api/v2/requests/:id/decisions', () => HttpResponse.json(fx.requestDecisions)),
+  http.get('/api/v2/requests/:id/findings', ({ request }) => {
+    const disposition = new URL(request.url).searchParams.get('disposition');
+    const findings = fx.requestFindings.filter((f) => !disposition || f.disposition === disposition);
+    return HttpResponse.json({
+      decisionId: 'dec-9',
+      stage: 'ACTION_PLAN',
+      outcome: 'REQUIRE_APPROVAL',
+      page: 0,
+      size: 50,
+      total: findings.length,
+      findings,
+    });
+  }),
+  http.post('/api/v2/requests/:id/cancel', () =>
+    HttpResponse.json({
+      ...fx.requestView,
+      status: 'CANCELLED',
+      statusReasonCode: 'CANCELLED_BY_REQUESTER',
+      terminal: true,
+      currentPlan: null,
+    }),
+  ),
 ];
+
+/** 428 without If-Match, 412 when it is not the revision of the team-a fixture: what the API answers. */
+function staleRevision(request: Request) {
+  const header = request.headers.get('If-Match');
+  if (!header) return HttpResponse.json(apiError('REVISION_REQUIRED', 'If-Match is required'), { status: 428 });
+  const current = fx.teamGovernance.revision;
+  return header === `"${current}"`
+    ? null
+    : HttpResponse.json(revisionMismatch('Team team-a', header, current), {
+        status: 412,
+        headers: { ETag: `"${current}"` },
+      });
+}
+
+export const revisionMismatch = (what: string, expected: string | number, current: number) =>
+  apiError('REVISION_MISMATCH', `${what} is at revision ${current}, not ${expected}; read it again and repeat the change`);
 
 export function apiError(
   code: string,

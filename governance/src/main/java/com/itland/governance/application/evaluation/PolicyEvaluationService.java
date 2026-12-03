@@ -73,11 +73,14 @@ public class PolicyEvaluationService {
   private final String issuer;
   private final Json json;
   private final Clock clock;
+  private final com.itland.governance.configuration.GovernanceLimits limits;
 
   public PolicyEvaluationService(OpaClient opa, PolicyConfigurationService configurations, ExemptionResolver grants,
                                  TeamConfigurationService teams, TeamGovernanceService teamGovernance,
                                  ApprovalEvidenceService approvalEvidence, ApprovalRepository approvals, Blocking blocking,
-                                 GovernanceMetrics metrics, GovernanceProperties properties, Json json, Clock clock) {
+                                 GovernanceMetrics metrics, GovernanceProperties properties, Json json, Clock clock,
+                                 com.itland.governance.configuration.GovernanceLimits limits) {
+    this.limits = limits;
     this.opa = opa;
     this.configurations = configurations;
     this.grants = grants;
@@ -148,6 +151,10 @@ public class PolicyEvaluationService {
         .doOnNext(d -> {
           metrics.recordOpaEvaluation(stage.name(), d.type().name(), Duration.between(trace.started, clock.instant()));
           metrics.recordDecision(stage.name(), d.type().name());
+          if (d.type() == DecisionType.ERROR) metrics.recordOpaError(stage.name(), d.evidence() == null ? null : d.evidence().errorCode());
+          if (trace.finalInputJson != null && trace.detection != null) {
+            metrics.recordEvaluationSize(stage.name(), bytes(trace.finalInputJson), trace.detection.result().findings().size(), trace.grantVersions.size());
+          }
           d.shadowViolations().forEach(v -> metrics.recordShadowFinding(v.policyId(), "VIOLATION"));
           d.shadowApprovals().forEach(a -> metrics.recordShadowFinding(a.policyId(), "APPROVAL"));
         });
@@ -169,10 +176,18 @@ public class PolicyEvaluationService {
     trace.baseContextJson = json.write(base);
     trace.baseContextDigest = Digests.sha256(json.write(OpaInputAssembler.comparable(base)));
     trace.configurationRevisions = configurationRevisions(prepared.snapshot(), prepared.team(), prepared.limits(), prepared.approvalDefaults());
+    String tooLarge = inputTooLarge("detection", trace.baseContextJson);
+    if (tooLarge != null) return Mono.just(error(trace, "EVALUATION_INPUT_TOO_LARGE", tooLarge));
 
-    return opa.detect(base)
+    return timed(trace, "detection", opa.detect(base))
         .flatMap(detection -> {
           trace.detection = detection;
+          // More findings than the limit is an error of this attempt: a shortened list would hide findings from the decision.
+          if (detection.result().findings() != null && detection.result().findings().size() > limits.maxFindings()) {
+            metrics.recordLimitExceeded("findings");
+            return Mono.just(error(trace, "FINDINGS_LIMIT_EXCEEDED", "The detection pass returned " + detection.result().findings().size()
+                + " findings; the limit is " + limits.maxFindings() + " (governance.limits.max-findings)"));
+          }
           String refusal = refuse("detection", detection.result().contractVersion(), detection.result().evaluationComplete(),
               detection.result().missingContext(), detection, release);
           if (refusal != null) return Mono.just(error(trace, code(detection.result().evaluationComplete()), refusal));
@@ -186,7 +201,9 @@ public class PolicyEvaluationService {
             if (!trace.baseContextDigest.equals(Digests.sha256(json.write(OpaInputAssembler.comparable(finalInput))))) {
               return Mono.just(error(trace, "CONTEXT_CHANGED", "The final input does not carry the base context of the detection pass"));
             }
-            return opa.decide(finalInput).map(result -> {
+            String finalTooLarge = inputTooLarge("final", trace.finalInputJson);
+            if (finalTooLarge != null) return Mono.just(error(trace, "EVALUATION_INPUT_TOO_LARGE", finalTooLarge));
+            return timed(trace, "final", opa.decide(finalInput)).map(result -> {
               trace.result = result;
               return conclude(trace, release, selection.supplied());
             });
@@ -194,8 +211,30 @@ public class PolicyEvaluationService {
         })
         .onErrorResume(OpaException.class, e -> {
           log.warn("OPA evaluation failed for request {} stage {}: {}", request.id(), trace.stage, e.getMessage());
-          return Mono.just(error(trace, "OPA_UNAVAILABLE", e.getMessage()));
+          return Mono.just(error(trace, e.code(), e.getMessage()));
         });
+  }
+
+  private <T> Mono<T> timed(Trace trace, String pass, Mono<T> query) {
+    return Mono.defer(() -> {
+      Instant started = clock.instant();
+      return query
+          .doOnSuccess(x -> metrics.recordOpaPass(trace.stage.name(), pass, true, Duration.between(started, clock.instant())))
+          .doOnError(e -> metrics.recordOpaPass(trace.stage.name(), pass, false, Duration.between(started, clock.instant())));
+    });
+  }
+
+  private static long bytes(String jsonText) {
+    return jsonText.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+  }
+
+  /** Why the input of one pass cannot be sent, or null. */
+  private String inputTooLarge(String pass, String inputJson) {
+    long size = bytes(inputJson);
+    if (size <= limits.maxEvaluationInputBytes()) return null;
+    metrics.recordLimitExceeded("evaluation-input");
+    return "The input of the " + pass + " pass is " + size + " bytes; the limit is " + limits.maxEvaluationInputBytes()
+        + " (governance.limits.max-evaluation-input-size)";
   }
 
   private static String code(Boolean evaluationComplete) {

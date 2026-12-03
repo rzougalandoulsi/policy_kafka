@@ -30,17 +30,35 @@ export interface PolicyException {
   revokedBy: string | null;
   revokedAt: string | null;
   revokeReason: string | null;
-  /** explicit grant model (migration V14); what the policies evaluate */
-  policySemanticsVersion?: string;
-  constraintKey?: string;
-  subjectType?: 'PRINCIPAL' | 'TEAM';
-  subject?: Record<string, string>;
-  scope?: Record<string, unknown>;
-  validFrom?: string;
-  status?: 'PENDING' | 'ACTIVE' | 'REVOKED';
-  revision?: number;
-  reviewNote?: string | null;
+  /** Explicit grant model; `subject` and `scope` are what the policies evaluate. */
+  policySemanticsVersion: string;
+  /** Constraint of the policy the grant covers; `*` covers every constraint of the policy. */
+  constraintKey: string;
+  subjectType: 'PRINCIPAL' | 'TEAM';
+  subject: Record<string, unknown>;
+  scope: ExceptionScope;
+  validFrom: string;
+  /** PENDING: not activated (see reviewNote). An expired grant stays ACTIVE and applies to nothing. */
+  status: 'PENDING' | 'ACTIVE' | 'REVOKED';
+  /** Also returned as ETag by GET /{id}. */
+  revision: number;
+  reviewNote: string | null;
 }
+
+/** domain/exception/ExceptionScope.java (schema version 1). An absent restriction is written out as ANY. */
+export interface ExceptionScope {
+  schemaVersion?: number;
+  environments?: { mode: 'ANY' | 'EXACT'; ids?: string[] };
+  repositories?: { mode: 'ANY' | 'EXACT'; ids?: string[] };
+  resourceType?: string;
+  resourceSelector?: { type: string; value?: string };
+  stages?: string[];
+  operations?: string[];
+  [k: string]: unknown;
+}
+
+export const EXCEPTION_STAGES = ['MANIFEST', 'ACTION_PLAN'] as const;
+export const EXCEPTION_OPERATIONS = ['CREATE', 'UPDATE', 'DELETE'] as const;
 
 /** ExceptionAdminController.CreateBody. resourcePattern is *, a literal name or a prefix ending with *. */
 export interface CreateExceptionBody {
@@ -289,9 +307,12 @@ export const AUDIT_TARGET_TYPES = [
   'policy_bundle',
   'policy_release',
   'approval_configuration',
-  'approval_request',
+  'approval_case',
   'manifest_request',
   'team_configuration',
+  'team_governance_config',
+  'quota_definition',
+  'resource_exemption',
   'kafka_dead_letter',
 ] as const;
 
@@ -355,35 +376,16 @@ export interface TeamConfigurationChange {
   comment: string | null;
 }
 
-/** TeamConfigurationService.TeamUsage */
+/** TeamConfigurationService.TeamUsage: usage the Orchestrator reported with the team's latest plan per environment. */
 export interface TeamUsage {
   teamId: string;
   currentByEnvironment: Record<string, Partial<Record<QuotaKey, number>>>;
-  /** Always empty: Governance holds no reservations any more. */
-  reservedByEnvironment: Record<string, Partial<Record<QuotaKey, number>>>;
   /** When the Orchestrator reported the figures of each environment (with the team's latest plan there). */
-  asOfByEnvironment?: Record<string, string>;
-  /** Always empty: Governance keeps no per-repository state any more. */
-  repositories: Array<{
-    repositoryId: string;
-    environment: string;
-    /** -1 until a confirmed snapshot was consumed from teams.repo.manifest */
-    stateVersion: number;
-    counts: Partial<Record<QuotaKey, number>>;
-    topics: string[];
-    identityPools: string[];
-    rbacBindings: string[];
-    snapshotAt: string | null;
-  }>;
-  reservations: Array<{
-    id: string;
-    environment: string;
-    requestId: string;
-    planId: string;
-    deltas: Partial<Record<QuotaKey, number>>;
-    createdAt: string;
-    expiresAt: string;
-  }>;
+  asOfByEnvironment: Record<string, string>;
+  /** Always empty: Governance holds no reservations and no per-repository state any more. */
+  reservedByEnvironment: Record<string, Partial<Record<QuotaKey, number>>>;
+  repositories: unknown[];
+  reservations: unknown[];
 }
 
 /** ShadowFindingRepository.ShadowFinding */
@@ -412,4 +414,441 @@ export interface ShadowFindingQuery {
   environment?: string;
   since?: string;
   limit?: number;
+}
+
+// ---------------------------------------------------------------- team governance (version-checked: ETag / If-Match)
+
+export type TeamGovernanceStatus = 'PENDING_REGISTRATION' | 'ACTIVE' | 'SUSPENDED' | 'DISABLED';
+
+/** TeamGovernance.METRIC_KEYS: quota metric -> usage counter key. */
+export const QUOTA_METRICS: Record<string, QuotaKey> = {
+  TOPICS: 'topics',
+  TOPIC_PARTITIONS: 'topicPartitions',
+  SCHEMAS: 'schemas',
+  IDENTITY_POOLS: 'identityPools',
+  SERVICE_ACCOUNTS: 'serviceAccounts',
+  CONNECTORS: 'connectors',
+  RBAC_BINDINGS: 'rbacBindings',
+  FLINK_STATEMENTS: 'flinkStatements',
+};
+
+/** Quota scope keys: one limit applied to each environment separately, or `ENV:<environment>`. */
+export const SCOPE_EACH_ENVIRONMENT = 'EACH_ENVIRONMENT';
+export const SCOPE_ENVIRONMENT_PREFIX = 'ENV:';
+
+/** TeamGovernanceService.RESOURCE_TYPES (prefix allocation). */
+export const PREFIX_RESOURCE_TYPES = [
+  'ALL',
+  'TOPIC',
+  'SCHEMA',
+  'IDENTITY_POOL',
+  'SERVICE_ACCOUNT',
+  'CONNECTOR',
+  'FLINK_STATEMENT',
+] as const;
+
+/** `{type: USER | SYSTEM, id}` (TeamGovernance.actor). */
+export type Actor = Record<string, unknown>;
+
+/** TeamGovernance.Prefix */
+export interface TeamPrefix {
+  id: string;
+  teamId: string;
+  resourceType: string;
+  /** GLOBAL unless the prefix was allocated for one scope. */
+  scopeKey: string;
+  prefix: string;
+  status: string;
+  createdAt: string;
+  createdBy: Actor | null;
+  revokedAt: string | null;
+  revokedBy: Actor | null;
+}
+
+/** TeamGovernance.QuotaDefinition */
+export interface QuotaDefinition {
+  metric: string;
+  scopeKey: string;
+  unit: string;
+  defaultLimit: number;
+  enabled: boolean;
+  revision: number;
+  updatedAt: string;
+  updatedBy: Actor | null;
+  reason: string | null;
+}
+
+/** TeamGovernance.QuotaOverride */
+export interface QuotaOverride {
+  id: string;
+  teamId: string;
+  metric: string;
+  scopeKey: string;
+  limitValue: number;
+  status: string;
+  validFrom: string;
+  expiresAt: string | null;
+  revision: number;
+  reason: string | null;
+  createdAt: string;
+  createdBy: Actor | null;
+}
+
+/** TeamGovernance.EffectiveLimit */
+export interface EffectiveLimit {
+  metric: string;
+  scopeKey: string;
+  limit: number;
+  source: 'TEAM_OVERRIDE' | 'DEFINITION' | string;
+  sourceId: string;
+  sourceRevision: number;
+  validUntil: string | null;
+}
+
+/** TeamGovernanceService.View; `revision` is also the ETag and guards every change to the team. */
+export interface TeamGovernanceView {
+  teamId: string;
+  status: TeamGovernanceStatus;
+  revision: number;
+  policyParameters: Record<string, unknown>;
+  parametersSchemaVersion: number;
+  registrationRequestId: string | null;
+  prefixes: TeamPrefix[];
+  quotaOverrides: QuotaOverride[];
+  effectiveLimits: EffectiveLimit[];
+  createdAt: string;
+  updatedAt: string;
+  updatedBy: Actor | null;
+}
+
+/** TeamGovernanceAdminController.PatchBody */
+export interface PatchTeamGovernanceBody {
+  status?: TeamGovernanceStatus;
+  policyParameters?: Record<string, unknown>;
+  reason?: string | null;
+}
+
+/** TeamGovernanceAdminController.PrefixBody; resourceType defaults to ALL and scopeKey to GLOBAL. */
+export interface AllocatePrefixBody {
+  resourceType?: string | null;
+  scopeKey?: string | null;
+  prefix: string;
+  reason?: string | null;
+}
+
+/** TeamGovernanceService.PrefixChange */
+export interface PrefixChange {
+  prefix: TeamPrefix;
+  revision: number;
+  overlapsWithOtherTeams: TeamPrefix[];
+}
+
+/** TeamGovernanceAdminController.QuotaOverrideBody; reason is required by the service. */
+export interface QuotaOverrideBody {
+  scopeKey?: string | null;
+  limit: number;
+  expiresAt?: string | null;
+  reason: string;
+}
+
+/** TeamGovernanceService.OverrideChange */
+export interface OverrideChange {
+  override: QuotaOverride;
+  revision: number;
+}
+
+// ---------------------------------------------------------------- approval cases (api/approvals/ApprovalController.java)
+
+export type ApprovalStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'EXPIRED' | 'CANCELLED' | 'SUPERSEDED';
+export const APPROVAL_STATUSES: readonly ApprovalStatus[] = [
+  'PENDING',
+  'APPROVED',
+  'REJECTED',
+  'EXPIRED',
+  'CANCELLED',
+  'SUPERSEDED',
+];
+export type ApprovalVerdict = 'APPROVE' | 'REJECT';
+
+/** ApprovalController.RequirementView. In the list answer the tally is not computed (approvals 0, satisfied false). */
+export interface ApprovalRequirementView {
+  requirementId: string;
+  requirementVersion: number;
+  eligibleGroups: string[];
+  quorum: number;
+  requesterMayApprove: boolean;
+  expiresAfterSeconds: number;
+  message: string | null;
+  findingKeys: string[];
+  /** Distinct principals that approved the requirement. */
+  approvals: number;
+  satisfied: boolean;
+}
+
+/** ApprovalController.CaseView */
+export interface ApprovalCaseView {
+  id: string;
+  requestId: string;
+  stage: string;
+  roundNumber: number;
+  status: ApprovalStatus;
+  planId: string | null;
+  targetDigest: string;
+  manifestDigest: string | null;
+  planDigest: string | null;
+  requirements: ApprovalRequirementView[];
+  requirementsDigest: string | null;
+  openingEvaluationId: string | null;
+  policyReleaseId: string | null;
+  requesterId: string;
+  deadlineAt: string;
+  createdAt: string;
+  completedAt: string | null;
+  resolutionReason: string | null;
+  evidenceExpiresAt: string | null;
+  revision: number;
+  processInstanceId: string | null;
+}
+
+/** ApprovalController.DecisionView: one recorded vote. */
+export interface ApprovalDecisionView {
+  id: string;
+  requirementId: string;
+  approverId: string;
+  verdict: ApprovalVerdict;
+  comment: string | null;
+  decidedAt: string;
+}
+
+/** ApprovalController.ApprovalDetail; requestStatus is the internal status name of the request. */
+export interface ApprovalDetail {
+  approval: ApprovalCaseView;
+  decisions: ApprovalDecisionView[];
+  requestStatus: string;
+  teamId: string;
+  repositoryId: string;
+  environment: string;
+}
+
+/** ApprovalController.DecisionBody. Without requirementId the vote covers every requirement the caller may decide. */
+export interface ApprovalDecisionBody {
+  action: ApprovalVerdict;
+  requirementId?: string;
+  expectedTargetDigest?: string;
+  comment?: string;
+}
+
+export interface ApprovalQuery {
+  status?: ApprovalStatus;
+  teamId?: string;
+  limit?: number;
+}
+
+// ---------------------------------------------------------------- requests (api/v2/RequestV2Controller.java, RequestV2Dtos.java)
+
+/** RequestProjection.Status */
+export type RequestStatus =
+  | 'RECEIVED'
+  | 'VALIDATING_MANIFEST'
+  | 'WAITING_FOR_CONTEXT'
+  | 'WAITING_FOR_PLAN'
+  | 'VALIDATING_PLAN'
+  | 'PENDING_APPROVAL'
+  | 'READY_FOR_EXECUTION'
+  | 'EXECUTING'
+  | 'COMPLETED'
+  | 'DRY_RUN_COMPLETED'
+  | 'REJECTED'
+  | 'FAILED'
+  | 'RECOVERY_REQUIRED'
+  | 'CANCELLED'
+  | 'EXPIRED';
+
+/** RequestV2Dtos.PlanRef */
+export interface PlanRef {
+  id: string;
+  attempt: number;
+  externalPlanId: string | null;
+  digest: string | null;
+  status: string;
+  validUntil: string | null;
+}
+
+/** RequestV2Dtos.RequestView */
+export interface RequestView {
+  requestId: string;
+  status: RequestStatus;
+  statusReasonCode: string | null;
+  statusDetail: string | null;
+  terminal: boolean;
+  mode: 'APPLY' | 'DRY_RUN';
+  teamId: string;
+  repositoryId: string;
+  environment: string;
+  manifestDigest: string | null;
+  sourceCommit: string | null;
+  currentPlan: PlanRef | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+  statusUrl: string;
+}
+
+/** RequestV2Dtos.PlanAttempt */
+export interface PlanAttempt {
+  id: string;
+  attempt: number;
+  externalPlanId: string | null;
+  digest: string | null;
+  manifestDigest: string | null;
+  status: string;
+  validUntil: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** ProposedPlan.PlannedActionView */
+export interface PlannedAction {
+  actionId: string;
+  resourceType: string;
+  resourceName: string;
+  actionType: string;
+  payload: Record<string, string> | null;
+  operation: string | null;
+  resourceKey: string | null;
+  incarnationId: string | null;
+  dependsOn: string[] | null;
+}
+
+/** RequestV2Dtos.CurrentPlan */
+export interface CurrentPlan {
+  plan: PlanRef;
+  stateVersion: number;
+  actions: PlannedAction[];
+}
+
+/** RequestV2Dtos.Finding; exceptionId is the grant that exempted the finding, if any. */
+export interface RequestFinding {
+  policyId: string;
+  effect: 'WARN' | 'DENY';
+  disposition: string;
+  message: string | null;
+  resourceType: string | null;
+  resourceName: string | null;
+  exceptionId: string | null;
+}
+
+export const FINDING_DISPOSITIONS = ['BLOCKING', 'EXEMPTED', 'WARNING', 'SHADOW', 'DEFERRED'] as const;
+
+/** RequestV2Dtos.FindingsPage: findings of the most recent evaluation. */
+export interface FindingsPage {
+  decisionId: string;
+  stage: string;
+  outcome: string;
+  page: number;
+  size: number;
+  total: number;
+  findings: RequestFinding[];
+}
+
+export interface FindingsQuery {
+  page?: number;
+  size?: number;
+  policyId?: string;
+  disposition?: string;
+}
+
+/** domain/decision/GovernanceDecision.java: one evaluation attempt. */
+export interface GovernanceDecision {
+  id: string;
+  requestId: string;
+  planId: string | null;
+  stage: 'REQUEST' | 'ACTION_PLAN';
+  type: 'ALLOW' | 'DENY' | 'REQUIRE_APPROVAL' | 'ERROR';
+  /** Policy release id, or "" when none was active. */
+  policyRevision: string;
+  policyRevisions: Record<string, string> | null;
+  configurationVersion: number;
+  digest: string | null;
+  matchedPolicies: string[];
+  violations: Array<Record<string, unknown>>;
+  approvalRequirements: Array<Record<string, unknown>>;
+  appliedExceptions: string[];
+  errorMessage: string | null;
+  opaLatencyMs: number | null;
+  evaluatedAt: string;
+}
+
+// ---------------------------------------------------------------- resource exemptions (domain/exception/ResourceExemption.java)
+
+export type ResourceExemptionStatus = 'ACTIVE' | 'RETIRED' | 'REVOKED';
+
+/** ResourceExemption.Rule: one exempted violation of the resource. */
+export interface ResourceExemptionRule {
+  id: string;
+  resourceExemptionId: string;
+  policyId: string;
+  policySemanticsVersion: string;
+  constraintKey: string;
+  propertyPath: string | null;
+  /** PRESERVE_EXACT, MAXIMUM_BOUND, MINIMUM_BOUND or PERMISSION_SUBSET */
+  comparisonStrategy: string;
+  /** The exact preserved value, or the bound that may only tighten. */
+  toleratedCondition: unknown;
+  /** ACTIVE, REMEDIATED, RETIRED or REVOKED */
+  status: string;
+  validFrom: string;
+  expiresAt: string | null;
+  revision: number;
+  updatedAt: string;
+}
+
+export interface ResourceExemption {
+  id: string;
+  teamId: string;
+  resourceType: string;
+  resourceKey: string;
+  incarnationId: string;
+  originalRepositoryId: string | null;
+  status: ResourceExemptionStatus;
+  /** Also returned as ETag by GET /{id}; revoke sends it back in If-Match. */
+  revision: number;
+  evidenceReference: string | null;
+  createdAt: string;
+  retiredAt: string | null;
+  revokedAt: string | null;
+  revokeReason: string | null;
+  rules: ResourceExemptionRule[];
+}
+
+// ---------------------------------------------------------------- policy release records (PolicyReleaseController list / active)
+
+/** PolicyReleaseRecordRepository.ReleaseRecord: immutable; bundleManifest maps a bundle name to its revision and root. */
+export interface ReleaseRecord {
+  id: string;
+  manifestDigest: string;
+  bundleManifest: Record<string, { revision?: string; root?: string }>;
+  inputContractVersion: number;
+  outputContractVersion: number;
+  policyCatalogRef: string | null;
+  source: string;
+  sourceCommit: string | null;
+  createdAt: string;
+}
+
+/** PolicyReleaseRecordRepository.Selection */
+export interface ReleaseSelection {
+  deploymentRealm: string;
+  releaseId: string;
+  revision: number;
+  selectedAt: string;
+  selectedBy: Actor | null;
+}
+
+/** PolicyReleaseRegistry.Active: the release this installation is expected to run, next to what OPA reports. */
+export interface ActiveRelease {
+  deploymentRealm: string;
+  selection: ReleaseSelection | null;
+  release: ReleaseRecord | null;
+  runtime: RevisionDiagnostics;
 }

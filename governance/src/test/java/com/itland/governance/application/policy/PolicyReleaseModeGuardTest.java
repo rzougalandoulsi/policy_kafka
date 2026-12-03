@@ -39,7 +39,7 @@ class PolicyReleaseModeGuardTest {
   }
 
   static GovernanceProperties properties(GovernanceProperties.Opa opa) {
-    return new GovernanceProperties(null, opa, null, new GovernanceProperties.Workflow(Duration.ofMinutes(15), Duration.ofHours(72), 3, Duration.ofSeconds(30), 3, Duration.ofHours(24)),
+    return new GovernanceProperties(null, opa, null, new GovernanceProperties.Workflow(Duration.ofMinutes(15), Duration.ofHours(72), 3, Duration.ofHours(24)),
         new GovernanceProperties.Outbox(Duration.ofMillis(500), 100, 10, Duration.ofSeconds(2)), new GovernanceProperties.Inbox(200));
   }
 

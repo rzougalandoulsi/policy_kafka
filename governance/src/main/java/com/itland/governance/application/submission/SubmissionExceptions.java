@@ -16,6 +16,26 @@ public final class SubmissionExceptions {
     public List<String> errors() { return errors; }
   }
 
+  /** The manifest is larger than governance.limits.max-manifest-size; it is refused whole. */
+  public static class ManifestTooLargeException extends RuntimeException {
+    private final long size;
+    private final long limit;
+
+    public ManifestTooLargeException(long size, long limit) {
+      super("The manifest is " + size + " bytes; the limit is " + limit + " bytes");
+      this.size = size;
+      this.limit = limit;
+    }
+
+    public long size() {
+      return size;
+    }
+
+    public long limit() {
+      return limit;
+    }
+  }
+
   public static class IdempotencyConflictException extends RuntimeException {
     private final String requestId;
     public IdempotencyConflictException(String requestId) {

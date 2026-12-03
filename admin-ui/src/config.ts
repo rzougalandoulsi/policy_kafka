@@ -12,6 +12,8 @@ export interface UiConfig {
   rolesClaim: string;
   adminRole: string;
   auditorRole: string;
+  /** Role that lists approval cases (governance.security.approver-role); votes need a group of the requirement. */
+  approverRole: string;
   /** Dev-only paste-a-token login. Never enable against a real identity provider. */
   devTokenLogin: boolean;
   /**
@@ -39,6 +41,7 @@ export function loadConfig(overrides: Partial<UiConfig> | undefined = window.__G
     rolesClaim: o.rolesClaim ?? env.VITE_ROLES_CLAIM ?? 'roles',
     adminRole: o.adminRole ?? env.VITE_ADMIN_ROLE ?? 'governance-admin',
     auditorRole: o.auditorRole ?? env.VITE_AUDITOR_ROLE ?? 'governance-auditor',
+    approverRole: o.approverRole ?? env.VITE_APPROVER_ROLE ?? 'governance-approver',
     devTokenLogin: flag(o.devTokenLogin ?? env.VITE_DEV_TOKEN_LOGIN, false),
     localPolicyAdmin: flag(o.localPolicyAdmin ?? env.VITE_LOCAL_POLICY_ADMIN, true),
   };

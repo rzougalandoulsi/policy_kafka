@@ -48,6 +48,7 @@ export function sortKeys(value: unknown): unknown {
  */
 export function safeReturnTo(value: unknown, fallback = '/'): string {
   if (typeof value !== 'string' || !value.startsWith('/')) return fallback;
+  // eslint-disable-next-line no-control-regex -- control characters are exactly what is refused here
   if (value.startsWith('//') || value.includes('\\') || /[\u0000-\u001f]/.test(value)) return fallback;
   if (value === '/callback' || value.startsWith('/callback?')) return fallback;
   return value;

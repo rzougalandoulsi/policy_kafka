@@ -1,9 +1,16 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
-import { describeError } from '@/api/client';
-import { useAudit, useDeleteTeam, useTeam, useTeamHistory, useTeamUsage } from '@/api/hooks';
-import { COUNTED_QUOTA_KEYS, type QuotaKey, type TeamUsage } from '@/api/types';
+import { ApiError, describeError } from '@/api/client';
+import {
+  useAudit,
+  useDeleteTeam,
+  useQuotaDefinitions,
+  useTeam,
+  useTeamGovernance,
+  useTeamHistory,
+  useTeamUsage,
+} from '@/api/hooks';
 import { AdminOnly } from '@/auth/guards';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -17,32 +24,20 @@ import { EmptyState, ErrorState, InlineAlert } from '@/components/ui/states';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { formatInstant, relative } from '@/lib/time';
-import { shortId } from '@/lib/utils';
 import { TeamEditorDialog } from './TeamEditorDialog';
 import { SOURCE_LABEL, SOURCE_TONE } from './TeamsPage';
 import { describeTeam } from './teamSchema';
+import { TeamGovernanceSection } from './TeamGovernanceSection';
+import { capacityRows, limitsForEnvironment, scopedLimits } from './teamLimits';
 
-/** Rows of (quota key) -> confirmed / reserved / quota / headroom for one environment. */
-export function capacityRows(
-  usage: TeamUsage,
-  quotas: Partial<Record<QuotaKey, number>>,
-  environment: string,
-): Array<{ key: QuotaKey; current: number; reserved: number; quota: number | undefined; headroom: number | undefined }> {
-  const current = usage.currentByEnvironment[environment] ?? {};
-  const reserved = usage.reservedByEnvironment[environment] ?? {};
-  const keys = new Set<QuotaKey>([...COUNTED_QUOTA_KEYS, ...(Object.keys(quotas) as QuotaKey[])]);
-  return [...keys].map((key) => {
-    const c = current[key] ?? 0;
-    const r = reserved[key] ?? 0;
-    const q = quotas[key];
-    return { key, current: c, reserved: r, quota: q, headroom: q === undefined ? undefined : q - c - r };
-  });
-}
+export { capacityRows };
 
 export function TeamDetailPage() {
   const { teamId = '' } = useParams();
   const query = useTeam(teamId, { enabled: !!teamId });
   const usage = useTeamUsage(teamId, { enabled: !!teamId, refetchInterval: 15_000 });
+  const governance = useTeamGovernance(teamId, { enabled: !!teamId });
+  const definitions = useQuotaDefinitions();
   const history = useTeamHistory(teamId, { enabled: !!teamId });
   const audit = useAudit({ targetType: 'team_configuration', targetId: teamId }, { enabled: !!teamId });
   const remove = useDeleteTeam();
@@ -53,9 +48,11 @@ export function TeamDetailPage() {
   if (query.isError) return <ErrorState error={query.error} onRetry={() => void query.refetch()} title="Team not found" />;
   const t = query.data;
   const stored = t.source !== 'default';
-  const environments = usage.data
-    ? Array.from(new Set([...Object.keys(usage.data.currentByEnvironment), ...Object.keys(usage.data.reservedByEnvironment)])).sort()
-    : [];
+  const environments = usage.data ? Object.keys(usage.data.currentByEnvironment).sort() : [];
+  // Limits come from the governance profile; a team without one (404) is held to the global definitions only.
+  const noProfile = governance.error instanceof ApiError && governance.error.status === 404;
+  const limitsKnown = definitions.isSuccess && (governance.isSuccess || noProfile);
+  const limits = scopedLimits(governance.data, definitions.data ?? []);
 
   return (
     <>
@@ -140,138 +137,77 @@ export function TeamDetailPage() {
 
         <Card>
           <CardHeader
-            title="Capacity"
-            description="Usage as the Orchestrator last reported it with a plan of the team, and the headroom left under each quota. It is not a live figure."
+            title="Usage"
+            description="What the Orchestrator reported with the team's latest plan in each environment, against the limit that applies there. It is not a live figure."
           />
           {usage.isPending ? (
             <Spinner label="Loading usage" className="px-5 py-6" />
           ) : usage.isError ? (
             <ErrorState error={usage.error} onRetry={() => void usage.refetch()} />
           ) : environments.length === 0 ? (
-            <EmptyState title="No confirmed state yet" description="Usage appears once a manifest of this team completes." />
+            <EmptyState
+              title="No usage reported yet"
+              description="Usage appears once the Orchestrator proposed a plan for a request of this team."
+            />
           ) : (
             <CardBody className="flex flex-col gap-4">
-              {environments.map((env) => (
-                <div key={env}>
-                  <h3 className="mb-1 text-sm font-medium">{env}</h3>
-                  <Table aria-label={`Capacity in ${env}`}>
-                    <THead>
-                      <TR>
-                        <TH>Resource</TH>
-                        <TH className="text-right">Confirmed</TH>
-                        <TH className="text-right">Reserved</TH>
-                        <TH className="text-right">Quota</TH>
-                        <TH className="text-right">Headroom</TH>
-                      </TR>
-                    </THead>
-                    <TBody>
-                      {capacityRows(usage.data, t.quotas, env).map((r) => (
-                        <TR key={r.key}>
-                          <TD className="mono text-xs">{r.key}</TD>
-                          <TD className="text-right">{r.current}</TD>
-                          <TD className="text-right">{r.reserved}</TD>
-                          <TD className="text-right">{r.quota ?? '∞'}</TD>
-                          <TD className="text-right">
-                            {r.headroom === undefined ? (
-                              '—'
-                            ) : (
-                              <Badge tone={r.headroom < 0 ? 'danger' : r.headroom === 0 ? 'warn' : 'ok'}>{r.headroom}</Badge>
-                            )}
-                          </TD>
+              {!limitsKnown && !governance.isPending && !definitions.isPending && (
+                <InlineAlert tone="warn">The limits could not be loaded; only the reported usage is shown.</InlineAlert>
+              )}
+              {environments.map((env) => {
+                const asOf = usage.data.asOfByEnvironment?.[env];
+                return (
+                  <div key={env}>
+                    <h3 className="mb-1 text-sm font-medium">
+                      {env}{' '}
+                      <span className="font-normal text-muted">
+                        {asOf ? `as of ${formatInstant(asOf)} (${relative(asOf)})` : 'report time unknown'}
+                      </span>
+                    </h3>
+                    <Table aria-label={`Usage in ${env}`}>
+                      <THead>
+                        <TR>
+                          <TH>Resource</TH>
+                          <TH className="text-right">Used</TH>
+                          <TH className="text-right">Limit</TH>
+                          <TH className="text-right">Headroom</TH>
                         </TR>
-                      ))}
-                    </TBody>
-                  </Table>
-                </div>
-              ))}
+                      </THead>
+                      <TBody>
+                        {capacityRows(usage.data, limitsForEnvironment(limits, env), env).map((r) => (
+                          <TR key={r.key}>
+                            <TD className="mono text-xs">{r.key}</TD>
+                            <TD className="text-right">{r.current}</TD>
+                            <TD className="text-right">{!limitsKnown ? '—' : (r.limit ?? 'no limit')}</TD>
+                            <TD className="text-right">
+                              {!limitsKnown || r.headroom === undefined ? (
+                                '—'
+                              ) : (
+                                <Badge tone={r.headroom < 0 ? 'danger' : r.headroom === 0 ? 'warn' : 'ok'}>{r.headroom}</Badge>
+                              )}
+                            </TD>
+                          </TR>
+                        ))}
+                      </TBody>
+                    </Table>
+                  </div>
+                );
+              })}
             </CardBody>
           )}
         </Card>
       </div>
 
+      <TeamGovernanceSection teamId={t.teamId} />
+
       <Card className="mt-4">
-        <Tabs defaultValue="repositories">
+        <Tabs defaultValue="history">
           <div className="px-5 pt-3">
             <TabsList>
-              <TabsTrigger value="repositories">Repositories</TabsTrigger>
-              <TabsTrigger value="reservations">Reservations</TabsTrigger>
               <TabsTrigger value="history">History</TabsTrigger>
               <TabsTrigger value="audit">Audit</TabsTrigger>
             </TabsList>
           </div>
-          <TabsContent value="repositories">
-            {usage.data && usage.data.repositories.length > 0 ? (
-              <Table aria-label="Repositories">
-                <THead>
-                  <TR>
-                    <TH>Repository</TH>
-                    <TH>Environment</TH>
-                    <TH>State version</TH>
-                    <TH>Topics</TH>
-                    <TH>Partitions</TH>
-                    <TH>Pools</TH>
-                    <TH>Bindings</TH>
-                    <TH>Snapshot</TH>
-                  </TR>
-                </THead>
-                <TBody>
-                  {usage.data.repositories.map((r) => (
-                    <TR key={`${r.environment}/${r.repositoryId}`}>
-                      <TD className="mono text-xs">{r.repositoryId}</TD>
-                      <TD>{r.environment}</TD>
-                      <TD>{r.stateVersion < 0 ? <Badge tone="warn">none</Badge> : r.stateVersion}</TD>
-                      <TD title={r.topics.join('\n')}>{r.counts.topics ?? 0}</TD>
-                      <TD>{r.counts.topicPartitions ?? 0}</TD>
-                      <TD title={r.identityPools.join('\n')}>{r.counts.identityPools ?? 0}</TD>
-                      <TD title={r.rbacBindings.join('\n')}>{r.counts.rbacBindings ?? 0}</TD>
-                      <TD className="text-xs text-muted">{r.snapshotAt ? relative(r.snapshotAt) : '—'}</TD>
-                    </TR>
-                  ))}
-                </TBody>
-              </Table>
-            ) : (
-              <EmptyState title="No repositories with confirmed state" />
-            )}
-          </TabsContent>
-          <TabsContent value="reservations">
-            {usage.data && usage.data.reservations.length > 0 ? (
-              <Table aria-label="Reservations">
-                <THead>
-                  <TR>
-                    <TH>Environment</TH>
-                    <TH>Request</TH>
-                    <TH>Plan</TH>
-                    <TH>Deltas</TH>
-                    <TH>Reserved</TH>
-                    <TH>Expires</TH>
-                  </TR>
-                </THead>
-                <TBody>
-                  {usage.data.reservations.map((r) => (
-                    <TR key={r.id}>
-                      <TD>{r.environment}</TD>
-                      <TD className="mono text-xs" title={r.requestId}>
-                        {shortId(r.requestId)}
-                      </TD>
-                      <TD className="mono text-xs" title={r.planId}>
-                        {shortId(r.planId)}
-                      </TD>
-                      <TD className="text-xs">
-                        {Object.entries(r.deltas)
-                          .filter(([, v]) => v)
-                          .map(([k, v]) => `${k} ${v! > 0 ? '+' : ''}${v}`)
-                          .join(', ')}
-                      </TD>
-                      <TD className="text-xs">{relative(r.createdAt)}</TD>
-                      <TD className="text-xs">{relative(r.expiresAt)}</TD>
-                    </TR>
-                  ))}
-                </TBody>
-              </Table>
-            ) : (
-              <EmptyState title="No open reservations" description="Authorised plans hold capacity until they complete or expire." />
-            )}
-          </TabsContent>
           <TabsContent value="history">
             {history.isPending ? (
               <Spinner label="Loading history" className="px-5 py-6" />

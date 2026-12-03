@@ -18,7 +18,15 @@ step by step, Artifactory layout, re-runs), `deploy/helm/governance/README.md` (
 ## Key metrics (Prometheus, `/actuator/prometheus`)
 | Metric | Meaning / alert |
 |---|---|
-| `governance_opa_evaluation_seconds{stage,outcome}` | OPA latency; `outcome=ERROR` rising ⇒ OPA or bundle problem |
+| `governance_opa_evaluation_seconds{stage,outcome}` | duration of one whole evaluation attempt (both passes and the grant lookup); `outcome=ERROR` rising ⇒ OPA or bundle problem |
+| `governance_opa_pass_seconds{stage,pass,outcome}` | duration of one OPA query; `pass` is `detection` or `final`, `outcome` is `ok` or `error` |
+| `governance_opa_errors_total{stage,code}` | attempts that ended as a technical error, by code (`OPA_UNAVAILABLE`, `POLICY_RELEASE_MISMATCH`, `EVALUATION_INCOMPLETE`, `EVALUATION_INPUT_TOO_LARGE`, ...) |
+| `governance_opa_input_size_bytes{stage}`, `governance_opa_findings{stage}`, `governance_opa_grants_selected{stage}` | size of the final input, findings detected and grants supplied per evaluation; watch them against `governance.limits.*` |
+| `governance_limits_exceeded_total{limit}` | a size limit refused a manifest (`manifest`) or failed an evaluation attempt (`evaluation-input`, `findings`); see "Size limits" |
+| `governance_policy_release_info{releaseId}`, `governance_policy_release_age_seconds` | the release this installation is expected to run and the time since it was selected (-1 when none is recorded) |
+| `governance_work_pending`, `governance_work_oldest_age_seconds`, `governance_work_blocked` | durable work waiting, how long the oldest due item has waited (alert when it keeps growing), items that used up their attempts (alert on > 0) |
+| `governance_outbox_oldest_age_seconds` | age of the oldest command not yet published; alert when it keeps growing (Kafka unreachable or the relay stopped) |
+| `governance_artifacts_purged_total` | evidence contents removed by the retention sweep |
 | `governance_decisions_total{stage,type}` | decision mix |
 | `governance_policy_revision_match` | 1 OK, 0 OPA runs a different revision than ACTIVE, -1 unknown |
 | `governance_outbox_pending` / `governance_outbox_failed` | Kafka publishing backlog / commands whose publication attempts are used up (`kafka_outbox.status = 'BLOCKED'`, alert on > 0) |
@@ -318,6 +326,44 @@ waits (`WAITING_FOR_TEAM_SLOT`) until the outcome is known. Nothing is redispatc
 - **Upgrade to this version.** V16 gives the slot of each team to its oldest request already past admission; the
   other in-flight requests of that team finish under the earlier rules. Governance and the Orchestrator must both
   speak contract version 2 before this version is deployed.
+
+## Size limits
+Going past a limit is always an explicit answer with the measured size and the limit. Nothing is shortened to fit: a
+manifest, an OPA input or a finding list cut short would be decided on as if it were complete.
+
+| Limit (setting, default) | What happens past it |
+|---|---|
+| Request body (`spring.codec.max-in-memory-size`, 8MB) | 413 `PAYLOAD_TOO_LARGE`; nothing is stored |
+| Manifest (`governance.limits.max-manifest-size`, 1MB of JSON) | 413 `MANIFEST_TOO_LARGE` with `details.size` and `details.limit`; nothing is stored |
+| OPA input of one pass (`governance.limits.max-evaluation-input-size`, 4MB) | the attempt fails with `EVALUATION_INPUT_TOO_LARGE` |
+| Findings of the detection pass (`governance.limits.max-findings`, 5000) | the attempt fails with `FINDINGS_LIMIT_EXCEEDED` |
+| OPA answer (`spring.codec.max-in-memory-size`) | the attempt fails with `OPA_RESULT_TOO_LARGE` |
+
+A failed attempt is a technical error like any other: it is recorded (`policy_evaluation.error_code`), tried again by
+its work item, and after `governance.work.max-attempts` the request ends as `FAILED` with reason
+`POLICY_EVALUATION_UNAVAILABLE` and the plan is refused at the Orchestrator. It never becomes an authorization. Retrying
+cannot help a size error, so when `governance_limits_exceeded_total` moves, either the manifest is abnormal (ask the
+team to split the repository) or the limit is too low for a legitimate plan: raise it together with OPA's memory and
+`governance.opa.response-timeout`, after checking `governance_opa_input_size_bytes`.
+
+## Evidence retention
+Request evidence lives in `request_artifact` (submitted manifest, plans, OPA inputs and results, approval evidence,
+execution results). By default nothing is ever removed. Setting `governance.retention.evidence`
+(`GOVERNANCE_EVIDENCE_RETENTION`, an ISO-8601 duration such as `P400D`) turns the sweep on
+(`governance.retention.sweep-interval`, hourly):
+
+- the evidence of a request that ended gets `retain_until` = end of the request + the duration;
+- past that date the content is removed and the row stays with its digest, type, size and `purged_at`; one audit event
+  `EVIDENCE_PURGED` is written per batch.
+
+Never touched: requests that are not finished, and finished requests that still have a work item not `DONE` (for
+example a blocked `RECONCILE_EXEMPTIONS`; resolve it first). A date once given is kept, so changing the duration applies
+to requests that end afterwards; to shorten it for existing rows, update `retain_until` by hand. Decisions, findings,
+approval cases and votes, the authorization ledger and the audit trail are separate tables and are not purged. The
+engine's own approval history is cleaned by `flowable.history-cleaning-after` (365 days) and nothing in Governance reads
+it after a case is closed. The inbox and outbox identities are kept: an old replay must still be recognised.
+
+The duration is the organization's decision; there is no default on purpose.
 
 ## Security notes
 - Local stack: OPA has no published port; its bundle endpoint on Governance is guarded by `OPA_BUNDLE_TOKEN` and must stay off the public network.

@@ -13,10 +13,10 @@ import { JsonView } from '@/components/ui/json-view';
 import { KV } from '@/components/ui/kv';
 import { PageHeader } from '@/components/ui/page';
 import { Spinner } from '@/components/ui/spinner';
-import { EmptyState, ErrorState } from '@/components/ui/states';
+import { EmptyState, ErrorState, InlineAlert } from '@/components/ui/states';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table';
 import { formatInstant, relative } from '@/lib/time';
-import { LIFECYCLE_LABEL, LIFECYCLE_TONE, lifecycleOf } from './lifecycle';
+import { LIFECYCLE_LABEL, LIFECYCLE_TONE, lifecycleOf, scopeParts } from './lifecycle';
 
 export function ExceptionDetailPage() {
   const { id = '' } = useParams();
@@ -33,6 +33,7 @@ export function ExceptionDetailPage() {
 
   const e = query.data;
   const lifecycle = lifecycleOf(e);
+  const scope = scopeParts(e);
 
   return (
     <>
@@ -62,6 +63,14 @@ export function ExceptionDetailPage() {
         }
       />
 
+      {e.status === 'PENDING' && (
+        <div className="mb-4">
+          <InlineAlert tone="warn">
+            This exception is not activated and applies to nothing.{e.reviewNote ? ` ${e.reviewNote}` : ''}
+          </InlineAlert>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader title="Scope" description="Who and what this exception covers." />
@@ -69,10 +78,20 @@ export function ExceptionDetailPage() {
             <KV
               items={[
                 { k: 'Policy', v: e.policyId, mono: true },
+                {
+                  k: 'Constraint',
+                  v: e.constraintKey === '*' ? 'every constraint of the policy (*)' : e.constraintKey,
+                  mono: e.constraintKey !== '*',
+                },
+                { k: 'Granted to', v: e.subjectType === 'PRINCIPAL' ? 'one principal' : 'the whole team' },
                 { k: 'Team', v: e.teamId },
                 { k: 'Environment', v: e.environment === '*' ? 'any (*)' : e.environment },
                 { k: 'Principal', v: e.principalId ?? 'any principal of the team' },
+                { k: 'Repositories', v: scope.repositories.length ? scope.repositories.join(', ') : 'any' },
+                { k: 'Resource type', v: scope.resourceType ?? 'any' },
                 { k: 'Resource pattern', v: e.resourcePattern, mono: true },
+                { k: 'Stages', v: scope.stages.length ? scope.stages.join(', ') : 'any' },
+                { k: 'Operations', v: scope.operations.length ? scope.operations.join(', ') : 'any' },
                 { k: 'Action types', v: e.actionTypes.length ? e.actionTypes.join(', ') : 'any' },
                 { k: 'Reason', v: e.reason },
               ]}
@@ -84,6 +103,10 @@ export function ExceptionDetailPage() {
           <CardBody>
             <KV
               items={[
+                { k: 'Stored status', v: e.status },
+                { k: 'Revision', v: e.revision },
+                { k: 'Review note', v: e.reviewNote ?? '—' },
+                { k: 'Valid from', v: formatInstant(e.validFrom) },
                 { k: 'Expires at', v: `${formatInstant(e.expiresAt)} (${relative(e.expiresAt)})` },
                 { k: 'Created by', v: e.createdBy },
                 { k: 'Created at', v: formatInstant(e.createdAt) },

@@ -44,6 +44,8 @@ Every error response carries the same body:
 |---|---|---|---|
 | 400 | `MANIFEST_INVALID` | Manifest failed structural validation in the submission service. | `errors` lists the problems. |
 | 400 | `BAD_REQUEST` | Bean validation failure, unreadable body, bad query parameter, or an `IllegalArgumentException` from a service. | `errors` lists field messages. |
+| 413 | `MANIFEST_TOO_LARGE` | The manifest is larger than `governance.limits.max-manifest-size`. It is refused whole and nothing is stored. | `size`, `limit` (bytes) |
+| 413 | `PAYLOAD_TOO_LARGE` | The request body is larger than the server accepts. | |
 | 403 | `FORBIDDEN` | Caller lacks the role, team membership or environment access. | |
 | 404 | `NOT_FOUND` | Unknown request, approval, exception, version, or no plan yet. | |
 | 409 | `IDEMPOTENCY_CONFLICT` | Same `Idempotency-Key` reused with a different manifest. | `requestId` of the original. |

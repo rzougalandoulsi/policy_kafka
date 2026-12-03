@@ -48,7 +48,11 @@ describe('auditFilters', () => {
     expect(targetLink('policy_exception', 'exc-1')).toBe('/exceptions/exc-1');
     expect(targetLink('policy_configuration', 'cfg-1')).toBe('/policy-configurations/cfg-1');
     expect(targetLink('policy_bundle', 'b')).toBe('/policy-bundles');
-    expect(targetLink('manifest_request', 'r')).toBeNull();
+    expect(targetLink('manifest_request', 'r')).toBe('/requests/r');
+    expect(targetLink('approval_case', 'apc-1')).toBe('/approvals/apc-1');
+    expect(targetLink('resource_exemption', 'rex-1')).toBe('/resource-exemptions/rex-1');
+    expect(targetLink('policy_release', 'rel-1')).toBe('/releases');
+    expect(targetLink('unknown_type', 'x')).toBeNull();
   });
 });
 

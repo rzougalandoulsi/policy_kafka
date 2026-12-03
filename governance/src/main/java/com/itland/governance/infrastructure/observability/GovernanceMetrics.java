@@ -26,6 +26,12 @@ public class GovernanceMetrics {
   private final AtomicLong slotsInRecovery = new AtomicLong();
   private final AtomicLong slotWaiters = new AtomicLong();
   private final AtomicLong executionsUnknown = new AtomicLong();
+  private final AtomicLong workPending = new AtomicLong();
+  private final AtomicLong workBlocked = new AtomicLong();
+  private final AtomicLong workOldestSeconds = new AtomicLong();
+  private final AtomicLong outboxOldestSeconds = new AtomicLong();
+  private final AtomicLong releaseAgeSeconds = new AtomicLong(-1);
+  private final io.micrometer.core.instrument.MultiGauge releaseInfo;
 
   public GovernanceMetrics(MeterRegistry registry) {
     this.registry = registry;
@@ -48,6 +54,18 @@ public class GovernanceMetrics {
         .description("Requests queued behind the owner of their team's execution slot").register(registry);
     Gauge.builder("governance.execution.outcome.unknown", executionsUnknown, AtomicLong::get)
         .description("Execution authorizations whose outcome is unknown; alert on > 0").register(registry);
+    Gauge.builder("governance.work.pending", workPending, AtomicLong::get)
+        .description("Work items waiting to run or to be retried").register(registry);
+    Gauge.builder("governance.work.blocked", workBlocked, AtomicLong::get)
+        .description("Work items that exhausted their attempts; alert on > 0").register(registry);
+    Gauge.builder("governance.work.oldest.age", workOldestSeconds, AtomicLong::get).baseUnit("seconds")
+        .description("Age of the oldest work item that is due and not yet done").register(registry);
+    Gauge.builder("governance.outbox.oldest.age", outboxOldestSeconds, AtomicLong::get).baseUnit("seconds")
+        .description("Age of the oldest command not yet published").register(registry);
+    Gauge.builder("governance.policy.release.age", releaseAgeSeconds, AtomicLong::get).baseUnit("seconds")
+        .description("Time since this installation's policy release was selected; -1 when none is recorded").register(registry);
+    this.releaseInfo = io.micrometer.core.instrument.MultiGauge.builder("governance.policy.release.info")
+        .description("1 for the policy release this installation is expected to run").register(registry);
     Gauge.builder("governance.workflow.jobs.deadletter", workflowDeadLetterJobs, AtomicLong::get)
         .description("Engine jobs that exhausted their retries (an approval deadline that could not be applied); alert on > 0").register(registry);
   }
@@ -57,11 +75,6 @@ public class GovernanceMetrics {
     Counter.builder("governance.approvals.resolved").tag("stage", stage).tag("status", status).register(registry).increment();
   }
 
-  /** governance_workflow_shadow_outcomes_total{stage,outcome,match}: shadow-mode comparison of the engine outcome with the legacy status. */
-  public void recordShadowOutcome(String stage, String outcome, boolean match) {
-    Counter.builder("governance.workflow.shadow.outcomes").tag("stage", stage == null ? "" : stage).tag("outcome", outcome)
-        .tag("match", Boolean.toString(match)).register(registry).increment();
-  }
 
   public void workflowInstancesActive(long v) { workflowInstancesActive.set(v); }
   public void workflowTimersPending(long v) { workflowTimersPending.set(v); }
@@ -76,6 +89,47 @@ public class GovernanceMetrics {
     Counter.builder("governance.shadow.findings").tag("policyId", policyId).tag("kind", kind).register(registry).increment();
   }
 
+
+  /** governance_opa_pass_seconds{stage,pass,outcome}: one OPA query; pass is detection or final, outcome ok or error. */
+  public void recordOpaPass(String stage, String pass, boolean ok, Duration latency) {
+    Timer.builder("governance.opa.pass").tag("stage", stage).tag("pass", pass).tag("outcome", ok ? "ok" : "error")
+        .publishPercentileHistogram().register(registry).record(latency);
+  }
+
+  /** governance_opa_errors_total{stage,code}: evaluation attempts that ended as a technical error, by error code. */
+  public void recordOpaError(String stage, String code) {
+    Counter.builder("governance.opa.errors").tag("stage", stage).tag("code", code == null ? "UNKNOWN" : code).register(registry).increment();
+  }
+
+  /** Size of one evaluation: input bytes of the final pass, findings detected, grants (exceptions and exemptions) supplied. */
+  public void recordEvaluationSize(String stage, long inputBytes, int findings, int grants) {
+    io.micrometer.core.instrument.DistributionSummary.builder("governance.opa.input.size").baseUnit("bytes").tag("stage", stage)
+        .serviceLevelObjectives(65_536, 262_144, 1_048_576, 4_194_304).register(registry).record(inputBytes);
+    io.micrometer.core.instrument.DistributionSummary.builder("governance.opa.findings").tag("stage", stage).register(registry).record(findings);
+    io.micrometer.core.instrument.DistributionSummary.builder("governance.opa.grants.selected").tag("stage", stage).register(registry).record(grants);
+  }
+
+  /** governance_limits_exceeded_total{limit}: a size limit refused a submission or an evaluation (never a truncation). */
+  public void recordLimitExceeded(String limit) {
+    Counter.builder("governance.limits.exceeded").tag("limit", limit).register(registry).increment();
+  }
+
+  /** governance_artifacts_purged_total: evidence contents removed by the retention sweep. */
+  public void recordArtifactsPurged(long count) {
+    Counter.builder("governance.artifacts.purged").register(registry).increment(count);
+  }
+
+  public void workPending(long v) { workPending.set(v); }
+  public void workBlocked(long v) { workBlocked.set(v); }
+  public void workOldestSeconds(long v) { workOldestSeconds.set(v); }
+  public void outboxOldestSeconds(long v) { outboxOldestSeconds.set(v); }
+
+  /** The release selected for this installation and how long ago; null when none is recorded. */
+  public void policyRelease(String releaseId, Long ageSeconds) {
+    releaseAgeSeconds.set(ageSeconds == null ? -1 : ageSeconds);
+    releaseInfo.register(releaseId == null ? java.util.List.of()
+        : java.util.List.of(io.micrometer.core.instrument.MultiGauge.Row.of(io.micrometer.core.instrument.Tags.of("releaseId", releaseId), 1)), true);
+  }
 
   public void recordOpaEvaluation(String stage, String outcome, Duration latency) {
     Timer.builder("governance.opa.evaluation").tag("stage", stage).tag("outcome", outcome)

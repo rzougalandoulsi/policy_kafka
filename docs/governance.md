@@ -98,9 +98,9 @@ order, backoff, `BLOCKED` after `governance.work.max-attempts`). It carries:
 
 - `EVALUATE_MANIFEST`: stage 1 of a `/api/v2` submission, stored in the transaction that accepts the request.
 - `PROCESS_PLAN`: a `PLAN_PROPOSED` event. Three steps: store the plan and move to `PLAN_PROPOSED` (transaction), call
-  OPA (no transaction, no lock), then under the team's row lock compare the usage the decision was computed on with the
-  current one and record the decision and its consequence (transaction). A decision computed on figures that moved is
-  thrown away and the evaluation runs again.
+  OPA (no transaction, no lock), then under the team's row lock check again the grants and the configuration the
+  decision read and record the decision and its consequence (transaction). A decision whose grants or configuration
+  changed meanwhile is thrown away and the evaluation runs again.
 - `APPLY_RESULT`: every other Orchestrator event (completion, failure, rejection).
 
 The Kafka consumer does nothing but store the event and its work item in one transaction and commit the offset in
@@ -108,4 +108,4 @@ partition order; when the store fails it seeks back to that record. When the wor
 becomes `QUARANTINED`, a dead letter `HANDLER_EXHAUSTED` is recorded and a pending plan is refused at the Orchestrator.
 
 ## Persistence
-PostgreSQL + Flyway (`V1`–`V12`; V8 to V11 add request artifacts, plan attempts, the durable work queue, the inbox/outbox identity and ordering columns, `audit_event` and the `governance_request` table name; V12 adds `team_governance_config`, `team_authorized_prefix`, `quota_definition`, `team_quota_override`, `policy_release` and `policy_release_selection`, and `team_configuration` is no longer read): requests, history, decisions, proposed plans, repository state versions, policy configurations, bundle versions, exceptions, approval configuration/requests/decisions (+ workflow correlation), audit, Kafka inbox/outbox/dead letters, team configuration (+ history), repository usage, quota reservations, shadow findings. The Flowable engine owns the `ACT_*` tables in the same schema and creates/upgrades them itself at startup (ADR 0011); Flyway never touches them. All JDBC work, including every engine call, runs on a dedicated bounded executor (`Blocking`) or on the engine's job threads, never on Reactor event-loop threads.
+PostgreSQL + Flyway (`V1`–`V17`; V13 to V16 add policy evaluations and findings, exception scopes and resource exemptions, approval cases and actions, the execution authorization ledger and the team execution slot; V17 drops the tables nothing reads any more (`approval_request`, `approval_decision`, `team_configuration`, `quota_reservation`, `repository_usage`, `repository_state`); V8 to V11 add request artifacts, plan attempts, the durable work queue, the inbox/outbox identity and ordering columns, `audit_event` and the `governance_request` table name; V12 adds `team_governance_config`, `team_authorized_prefix`, `quota_definition`, `team_quota_override`, `policy_release` and `policy_release_selection`,): requests, history, decisions, proposed plans, policy configurations, bundle versions, exceptions, approval configuration/requests/decisions (+ workflow correlation), audit, Kafka inbox/outbox/dead letters, team configuration (+ history), repository usage, quota reservations, shadow findings. The Flowable engine owns the `ACT_*` tables in the same schema and creates/upgrades them itself at startup (ADR 0011); Flyway never touches them. All JDBC work, including every engine call, runs on a dedicated bounded executor (`Blocking`) or on the engine's job threads, never on Reactor event-loop threads.

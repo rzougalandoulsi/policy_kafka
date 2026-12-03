@@ -94,6 +94,19 @@ public class WorkItemRepository {
     return jdbc.sql("SELECT * FROM governance_work_item WHERE request_id = :r ORDER BY created_at, id").param("r", requestId).query(mapper).list();
   }
 
+  /** Items waiting to run: ready or scheduled for a retry. */
+  public long countPending() {
+    return jdbc.sql("SELECT count(*) FROM governance_work_item WHERE status IN ('READY', 'RETRY')").query(Long.class).single();
+  }
+
+  /** Seconds the oldest due item (ready, retry, or running) has been waiting since it became available; 0 when none. */
+  public long oldestDueAgeSeconds(Instant now) {
+    return jdbc.sql("""
+        SELECT coalesce(extract(epoch FROM (:now - min(available_at))), 0)::bigint FROM governance_work_item
+        WHERE status IN ('READY', 'RETRY', 'RUNNING') AND available_at <= :now
+        """).param("now", Jdbc.ts(now)).query(Long.class).single();
+  }
+
   public long countByStatus(WorkItem.Status status) {
     return jdbc.sql("SELECT count(*) FROM governance_work_item WHERE status = :s").param("s", status.name()).query(Long.class).single();
   }

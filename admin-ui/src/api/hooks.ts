@@ -1,5 +1,9 @@
 import { useMutation, useQuery, useQueryClient, type UseQueryOptions } from '@tanstack/react-query';
 import {
+  approvalsApi,
+  requestsApi,
+  resourceExemptionsApi,
+  teamGovernanceApi,
   approvalConfigApi,
   auditApi,
   bundlesApi,
@@ -11,6 +15,24 @@ import {
   teamsApi,
 } from './endpoints';
 import type {
+  ActiveRelease,
+  AllocatePrefixBody,
+  ApprovalCaseView,
+  ApprovalDecisionBody,
+  ApprovalDetail,
+  ApprovalQuery,
+  CurrentPlan,
+  FindingsPage,
+  FindingsQuery,
+  GovernanceDecision,
+  PatchTeamGovernanceBody,
+  PlanAttempt,
+  QuotaDefinition,
+  QuotaOverrideBody,
+  ReleaseRecord,
+  RequestView,
+  ResourceExemption,
+  TeamGovernanceView,
   ApprovalConfiguration,
   AuditEntry,
   AuditQuery,
@@ -51,6 +73,19 @@ export const queryKeys = {
   teamHistory: (teamId: string) => ['teams', teamId, 'history'] as const,
   teamUsage: (teamId: string) => ['teams', teamId, 'usage'] as const,
   shadowFindings: (q: ShadowFindingQuery) => ['shadow-findings', q] as const,
+  releases: ['policy-releases', 'records'] as const,
+  activeRelease: ['policy-releases', 'active'] as const,
+  teamGovernance: (teamId: string) => ['teams', teamId, 'governance'] as const,
+  quotaDefinitions: ['quota-definitions'] as const,
+  resourceExemptions: (q: { teamId?: string; status?: string } = {}) => ['resource-exemptions', q] as const,
+  resourceExemption: (id: string) => ['resource-exemptions', 'one', id] as const,
+  approvals: (q: ApprovalQuery) => ['approvals', q] as const,
+  approval: (id: string) => ['approvals', 'one', id] as const,
+  request: (id: string) => ['requests', id] as const,
+  requestPlans: (id: string) => ['requests', id, 'plans'] as const,
+  requestPlan: (id: string) => ['requests', id, 'plan'] as const,
+  requestDecisions: (id: string) => ['requests', id, 'decisions'] as const,
+  requestFindings: (id: string, q: FindingsQuery) => ['requests', id, 'findings', q] as const,
 };
 
 type Opts<T> = Omit<UseQueryOptions<T, Error>, 'queryKey' | 'queryFn'>;
@@ -223,4 +258,131 @@ export function useDeleteTeam() {
 // ---- shadow findings
 export function useShadowFindings(q: ShadowFindingQuery, opts?: Opts<ShadowFinding[]>) {
   return useQuery({ queryKey: queryKeys.shadowFindings(q), queryFn: () => shadowApi.list(q), ...opts });
+}
+
+// ---- policy release records
+export function useReleases(opts?: Opts<ReleaseRecord[]>) {
+  return useQuery({ queryKey: queryKeys.releases, queryFn: releasesApi.list, ...opts });
+}
+export function useActiveRelease(opts?: Opts<ActiveRelease>) {
+  return useQuery({ queryKey: queryKeys.activeRelease, queryFn: releasesApi.active, ...opts });
+}
+
+// ---- team governance (version-checked). Mutations take the revision the page read and send it as If-Match.
+export function useTeamGovernance(teamId: string, opts?: Opts<TeamGovernanceView>) {
+  return useQuery({ queryKey: queryKeys.teamGovernance(teamId), queryFn: () => teamGovernanceApi.get(teamId), ...opts });
+}
+export function useQuotaDefinitions(opts?: Opts<QuotaDefinition[]>) {
+  return useQuery({ queryKey: queryKeys.quotaDefinitions, queryFn: teamGovernanceApi.quotaDefinitions, ...opts });
+}
+function useTeamGovernanceMutation<V extends { revision: number }>(
+  teamId: string,
+  mutationFn: (vars: V) => Promise<unknown>,
+) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn,
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.team(teamId) }),
+  });
+}
+export function usePatchTeamGovernance(teamId: string) {
+  return useTeamGovernanceMutation(teamId, (v: { revision: number; body: PatchTeamGovernanceBody }) =>
+    teamGovernanceApi.patch(teamId, v.revision, v.body),
+  );
+}
+export function useAllocatePrefix(teamId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { revision: number; body: AllocatePrefixBody }) =>
+      teamGovernanceApi.allocatePrefix(teamId, v.revision, v.body),
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.team(teamId) }),
+  });
+}
+export function useRevokePrefix(teamId: string) {
+  return useTeamGovernanceMutation(teamId, (v: { revision: number; prefixId: string; reason?: string }) =>
+    teamGovernanceApi.revokePrefix(teamId, v.revision, v.prefixId, v.reason),
+  );
+}
+export function usePutQuotaOverride(teamId: string) {
+  return useTeamGovernanceMutation(teamId, (v: { revision: number; metric: string; body: QuotaOverrideBody }) =>
+    teamGovernanceApi.putOverride(teamId, v.revision, v.metric, v.body),
+  );
+}
+export function useRevokeQuotaOverride(teamId: string) {
+  return useTeamGovernanceMutation(
+    teamId,
+    (v: { revision: number; metric: string; scopeKey: string; reason?: string }) =>
+      teamGovernanceApi.revokeOverride(teamId, v.revision, v.metric, v.scopeKey, v.reason),
+  );
+}
+
+// ---- resource exemptions
+export function useResourceExemptions(
+  q: { teamId?: string; status?: string } = {},
+  opts?: Opts<ResourceExemption[]>,
+) {
+  return useQuery({
+    queryKey: queryKeys.resourceExemptions(q),
+    queryFn: () => resourceExemptionsApi.list(q),
+    ...opts,
+  });
+}
+export function useResourceExemption(id: string, opts?: Opts<ResourceExemption>) {
+  return useQuery({
+    queryKey: queryKeys.resourceExemption(id),
+    queryFn: () => resourceExemptionsApi.get(id),
+    ...opts,
+  });
+}
+export function useRevokeResourceExemption() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { id: string; revision: number; reason: string }) =>
+      resourceExemptionsApi.revoke(v.id, v.revision, v.reason),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['resource-exemptions'] }),
+  });
+}
+
+// ---- approval cases
+export function useApprovals(q: ApprovalQuery, opts?: Opts<ApprovalCaseView[]>) {
+  return useQuery({ queryKey: queryKeys.approvals(q), queryFn: () => approvalsApi.list(q), ...opts });
+}
+export function useApproval(id: string, opts?: Opts<ApprovalDetail>) {
+  return useQuery({ queryKey: queryKeys.approval(id), queryFn: () => approvalsApi.get(id), ...opts });
+}
+export function useDecideApproval(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { body: ApprovalDecisionBody; idempotencyKey: string }) =>
+      approvalsApi.decide(id, v.body, v.idempotencyKey),
+    onSuccess: (detail) => {
+      qc.setQueryData(queryKeys.approval(id), detail);
+      void qc.invalidateQueries({ queryKey: ['approvals'] });
+      void qc.invalidateQueries({ queryKey: ['requests', detail.approval.requestId] });
+    },
+  });
+}
+
+// ---- requests (API v2)
+export function useRequest(id: string, opts?: Opts<RequestView>) {
+  return useQuery({ queryKey: queryKeys.request(id), queryFn: () => requestsApi.get(id), ...opts });
+}
+export function useRequestPlans(id: string, opts?: Opts<PlanAttempt[]>) {
+  return useQuery({ queryKey: queryKeys.requestPlans(id), queryFn: () => requestsApi.plans(id), ...opts });
+}
+export function useRequestPlan(id: string, opts?: Opts<CurrentPlan>) {
+  return useQuery({ queryKey: queryKeys.requestPlan(id), queryFn: () => requestsApi.plan(id), ...opts });
+}
+export function useRequestDecisions(id: string, opts?: Opts<GovernanceDecision[]>) {
+  return useQuery({ queryKey: queryKeys.requestDecisions(id), queryFn: () => requestsApi.decisions(id), ...opts });
+}
+export function useRequestFindings(id: string, q: FindingsQuery, opts?: Opts<FindingsPage>) {
+  return useQuery({ queryKey: queryKeys.requestFindings(id, q), queryFn: () => requestsApi.findings(id, q), ...opts });
+}
+export function useCancelRequest(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (reason?: string) => requestsApi.cancel(id, reason),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['requests', id] }),
+  });
 }

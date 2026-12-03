@@ -2,7 +2,7 @@ import { screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { server } from '@/test/server';
 import { renderApp } from '@/test/render';
-import { ADMIN_TOKEN, exceptions, NOW } from '@/test/fixtures';
+import { ADMIN_TOKEN, exceptions } from '@/test/fixtures';
 import { exceptionCounts, OverviewPage } from './OverviewPage';
 
 describe('OverviewPage', () => {
@@ -47,7 +47,7 @@ describe('OverviewPage', () => {
   });
 
   it('counts active and expiring exceptions', () => {
-    // At NOW: exc-1 expires in 19 days, exc-2 in 2 days, exc-3 revoked.
-    expect(exceptionCounts(exceptions, NOW)).toEqual({ active: 2, expiring: 1 });
+    // Relative to the real clock: exc-1 expires in 19 days, exc-2 in 2 days, exc-3 is revoked.
+    expect(exceptionCounts(exceptions, new Date())).toEqual({ active: 2, expiring: 1 });
   });
 });

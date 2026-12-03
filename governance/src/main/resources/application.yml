@@ -74,8 +74,6 @@ governance:
   workflow:
     authorization-validity: PT15M
     default-approval-ttl: PT72H
-    max-evaluation-attempts: 3
-    evaluation-retry-backoff: 30s
     # A plan refused as stale by the Orchestrator is replaced by a new attempt, up to this many attempts per request.
     max-plan-attempts: ${GOVERNANCE_MAX_PLAN_ATTEMPTS:3}
     # How long the evidence of an approved case can still satisfy its requirements when the request is evaluated again
@@ -92,6 +90,21 @@ governance:
     status-query-interval: PT1M
     # No plan for a planning command within this time: the command is sent again.
     planning-timeout: PT10M
+  # Size limits. Going past one is an explicit refusal (413 MANIFEST_TOO_LARGE) or an explicit technical error of the
+  # evaluation attempt (EVALUATION_INPUT_TOO_LARGE, FINDINGS_LIMIT_EXCEEDED, OPA_RESULT_TOO_LARGE): nothing is truncated.
+  # The HTTP body and the OPA answer are bounded by spring.codec.max-in-memory-size above.
+  limits:
+    max-manifest-size: ${GOVERNANCE_MAX_MANIFEST:1MB}
+    max-evaluation-input-size: ${GOVERNANCE_MAX_EVALUATION_INPUT:4MB}
+    max-findings: ${GOVERNANCE_MAX_FINDINGS:5000}
+  # Evidence of finished requests (request_artifact). Empty: nothing is ever purged. With a duration (for example P400D),
+  # the content of the evidence is removed that long after the request ended; digests, sizes and the audit trail stay.
+  # The engine's approval history is cleaned separately (flowable.history-cleaning-after); approval cases, votes and the
+  # audit trail are Governance tables and are not affected by either.
+  retention:
+    evidence: ${GOVERNANCE_EVIDENCE_RETENTION:}
+    sweep-interval: 1h
+    batch-size: 500
   # Durable work queue (admission of API v2 submissions today). The sweep is what guarantees pick-up after a crash;
   # a claim that outlives its duration makes the item available to another worker.
   work:

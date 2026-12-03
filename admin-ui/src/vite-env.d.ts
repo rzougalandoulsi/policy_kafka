@@ -8,6 +8,7 @@ interface ImportMetaEnv {
   readonly VITE_ROLES_CLAIM?: string;
   readonly VITE_ADMIN_ROLE?: string;
   readonly VITE_AUDITOR_ROLE?: string;
+  readonly VITE_APPROVER_ROLE?: string;
   readonly VITE_DEV_TOKEN_LOGIN?: string;
   readonly VITE_LOCAL_POLICY_ADMIN?: string;
 }

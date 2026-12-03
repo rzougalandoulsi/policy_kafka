@@ -14,6 +14,7 @@ window.__GOVERNANCE_UI__ = {
   rolesClaim: "$(esc "${ROLES_CLAIM:-roles}")",
   adminRole: "$(esc "${ADMIN_ROLE:-governance-admin}")",
   auditorRole: "$(esc "${AUDITOR_ROLE:-governance-auditor}")",
+  approverRole: "$(esc "${APPROVER_ROLE:-governance-approver}")",
   devTokenLogin: $( [ "${DEV_TOKEN_LOGIN:-false}" = "true" ] && echo true || echo false ),
   localPolicyAdmin: $( [ "${LOCAL_POLICY_ADMIN:-true}" = "true" ] && echo true || echo false )
 };

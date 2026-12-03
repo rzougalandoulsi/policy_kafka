@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { ApiError, describeError } from '@/api/client';
 import { useCatalog, useCreateException } from '@/api/hooks';
-import { KNOWN_ACTION_TYPES, type CatalogPolicy } from '@/api/types';
+import { EXCEPTION_OPERATIONS, EXCEPTION_STAGES, KNOWN_ACTION_TYPES, type CatalogPolicy } from '@/api/types';
 import { Button } from '@/components/ui/button';
 import { ChipsInput } from '@/components/ui/chips';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
@@ -254,6 +254,95 @@ export function CreateExceptionDrawer({
               )}
             />
           </Field>
+
+          <fieldset className="flex flex-col gap-4 rounded-md border border-border p-3">
+            <legend className="px-1 text-sm font-medium">Narrower scope (optional)</legend>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field
+                id="exc-constraint"
+                label="Constraint"
+                hint={
+                  selectedPolicy?.constraintKey
+                    ? `Empty = every constraint of the policy ("*"). This policy declares ${selectedPolicy.constraintKey}.`
+                    : 'Empty = every constraint of the policy ("*").'
+                }
+                error={errors.constraintKey?.message}
+              >
+                <Input
+                  {...register('constraintKey')}
+                  {...fieldProps('exc-constraint', errors.constraintKey?.message, true)}
+                  placeholder="*"
+                  className="mono"
+                />
+              </Field>
+              <Field
+                id="exc-resource-type"
+                label="Resource type"
+                hint="Empty = any resource type."
+                error={errors.resourceType?.message}
+              >
+                <Input
+                  {...register('resourceType')}
+                  {...fieldProps('exc-resource-type', errors.resourceType?.message, true)}
+                  placeholder="TOPIC"
+                />
+              </Field>
+            </div>
+            <Field id="exc-repositories" label="Repositories" hint="Empty = any repository of the team.">
+              <Controller
+                control={control}
+                name="repositories"
+                render={({ field }) => (
+                  <ChipsInput
+                    id="exc-repositories"
+                    value={field.value}
+                    onChange={field.onChange}
+                    placeholder="repo-1"
+                  />
+                )}
+              />
+            </Field>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div role="group" aria-labelledby="exc-stages-label" className="flex flex-col gap-1.5">
+                <span id="exc-stages-label" className="text-sm font-medium">
+                  Stages
+                </span>
+                {EXCEPTION_STAGES.map((s) => (
+                  <label key={s} className="flex items-center gap-2 text-sm">
+                    <input type="checkbox" value={s} {...register('stages')} />
+                    {s}
+                  </label>
+                ))}
+                <p className="text-xs text-muted">None ticked = any stage.</p>
+              </div>
+              <div role="group" aria-labelledby="exc-operations-label" className="flex flex-col gap-1.5">
+                <span id="exc-operations-label" className="text-sm font-medium">
+                  Operations
+                </span>
+                {EXCEPTION_OPERATIONS.map((o) => (
+                  <label key={o} className="flex items-center gap-2 text-sm">
+                    <input type="checkbox" value={o} {...register('operations')} />
+                    {o}
+                  </label>
+                ))}
+                <p className="text-xs text-muted">
+                  None ticked = any operation. Action types above count as operations too.
+                </p>
+              </div>
+            </div>
+            <Field
+              id="exc-valid-from"
+              label="Valid from"
+              hint="Empty = from now."
+              error={errors.validFrom?.message}
+            >
+              <Input
+                type="datetime-local"
+                {...register('validFrom')}
+                {...fieldProps('exc-valid-from', errors.validFrom?.message, true)}
+              />
+            </Field>
+          </fieldset>
 
           <Field
             id="exc-expires"

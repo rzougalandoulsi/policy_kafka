@@ -8,6 +8,7 @@ window.__GOVERNANCE_UI__ = {
   rolesClaim: 'roles',
   adminRole: 'governance-admin',
   auditorRole: 'governance-auditor',
+  approverRole: 'governance-approver',
   devTokenLogin: true,
   localPolicyAdmin: true,
 };

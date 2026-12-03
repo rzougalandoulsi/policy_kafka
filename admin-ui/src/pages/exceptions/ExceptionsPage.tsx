@@ -14,11 +14,25 @@ import { Switch } from '@/components/ui/switch';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table';
 import { formatInstant, relative } from '@/lib/time';
 import { CreateExceptionDrawer } from './CreateExceptionDrawer';
-import { LIFECYCLE_LABEL, LIFECYCLE_TONE, lifecycleOf, type ExceptionLifecycle } from './lifecycle';
+import {
+  LIFECYCLE_LABEL,
+  LIFECYCLE_TONE,
+  lifecycleOf,
+  scopeParts,
+  type ExceptionLifecycle,
+} from './lifecycle';
 
 type StatusFilter = 'all' | ExceptionLifecycle;
 
-const STATUS_FILTERS: StatusFilter[] = ['all', 'active', 'expiring', 'expired', 'revoked'];
+const STATUS_FILTERS: StatusFilter[] = [
+  'all',
+  'pending',
+  'scheduled',
+  'active',
+  'expiring',
+  'expired',
+  'revoked',
+];
 
 export function ExceptionsPage() {
   // `?status=expiring` is linked from the overview; expired/revoked filters only make sense with inactive rows.
@@ -119,6 +133,8 @@ export function ExceptionsPage() {
             <Label htmlFor="f-status">Status</Label>
             <Select id="f-status" value={status} onChange={(e) => setStatus(e.target.value as StatusFilter)}>
               <option value="all">All</option>
+              <option value="pending">Not activated</option>
+              <option value="scheduled">Not yet valid</option>
               <option value="active">Active</option>
               <option value="expiring">Expiring soon</option>
               <option value="expired">Expired</option>
@@ -154,41 +170,66 @@ export function ExceptionsPage() {
                 <TH>Scope</TH>
                 <TH>Resource pattern</TH>
                 <TH>Actions</TH>
-                <TH>Expires</TH>
+                <TH>Valid</TH>
                 <TH>Status</TH>
                 <TH>Created by</TH>
               </TR>
             </THead>
             <TBody>
-              {rows.map(({ e, lifecycle }) => (
-                <TR key={e.id}>
-                  <TD>
-                    <Link
-                      to={`/exceptions/${encodeURIComponent(e.id)}`}
-                      className="mono text-xs font-medium text-primary hover:underline"
-                    >
-                      {e.policyId}
-                    </Link>
-                  </TD>
-                  <TD>
-                    <div className="text-sm">{e.teamId}</div>
-                    <div className="text-xs text-muted">
-                      {e.environment === '*' ? 'any environment' : e.environment} ·{' '}
-                      {e.principalId ?? 'any principal'}
-                    </div>
-                  </TD>
-                  <TD className="mono text-xs">{e.resourcePattern}</TD>
-                  <TD className="text-xs">{e.actionTypes.length ? e.actionTypes.join(', ') : 'any'}</TD>
-                  <TD>
-                    <div className="text-sm">{formatInstant(e.expiresAt)}</div>
-                    <div className="text-xs text-muted">{relative(e.expiresAt)}</div>
-                  </TD>
-                  <TD>
-                    <Badge tone={LIFECYCLE_TONE[lifecycle]}>{LIFECYCLE_LABEL[lifecycle]}</Badge>
-                  </TD>
-                  <TD className="text-xs">{e.createdBy}</TD>
-                </TR>
-              ))}
+              {rows.map(({ e, lifecycle }) => {
+                const scope = scopeParts(e);
+                return (
+                  <TR key={e.id}>
+                    <TD>
+                      <Link
+                        to={`/exceptions/${encodeURIComponent(e.id)}`}
+                        className="mono text-xs font-medium text-primary hover:underline"
+                      >
+                        {e.policyId}
+                      </Link>
+                      <div className="text-xs text-muted">
+                        {e.constraintKey === '*' ? 'every constraint' : `constraint ${e.constraintKey}`}
+                      </div>
+                    </TD>
+                    <TD>
+                      <div className="text-sm">{e.teamId}</div>
+                      <div className="text-xs text-muted">
+                        {e.environment === '*' ? 'any environment' : e.environment} ·{' '}
+                        {e.principalId ?? 'any principal'}
+                      </div>
+                      {scope.repositories.length > 0 && (
+                        <div className="text-xs text-muted">repositories {scope.repositories.join(', ')}</div>
+                      )}
+                      {scope.stages.length > 0 && (
+                        <div className="text-xs text-muted">stages {scope.stages.join(', ')}</div>
+                      )}
+                    </TD>
+                    <TD className="mono text-xs">
+                      {scope.resourceType ? `${scope.resourceType} ` : ''}
+                      {e.resourcePattern}
+                    </TD>
+                    <TD className="text-xs">
+                      {e.actionTypes.length
+                        ? e.actionTypes.join(', ')
+                        : scope.operations.length
+                          ? scope.operations.join(', ')
+                          : 'any'}
+                    </TD>
+                    <TD>
+                      <div className="text-sm">until {formatInstant(e.expiresAt)}</div>
+                      <div className="text-xs text-muted">{relative(e.expiresAt)}</div>
+                      {lifecycle === 'scheduled' && (
+                        <div className="text-xs text-muted">from {formatInstant(e.validFrom)}</div>
+                      )}
+                    </TD>
+                    <TD>
+                      <Badge tone={LIFECYCLE_TONE[lifecycle]}>{LIFECYCLE_LABEL[lifecycle]}</Badge>
+                      {e.reviewNote && <div className="mt-1 max-w-48 text-xs text-muted">{e.reviewNote}</div>}
+                    </TD>
+                    <TD className="text-xs">{e.createdBy}</TD>
+                  </TR>
+                );
+              })}
             </TBody>
           </Table>
         )}

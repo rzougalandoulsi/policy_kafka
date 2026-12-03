@@ -59,7 +59,7 @@ import static org.awaitility.Awaitility.await;
     "governance.opa.revision-check-interval=2s",
     "governance.outbox.poll-interval=200ms",
     "governance.work.retry-backoff=1s",
-    "governance.workflow.evaluation-retry-backoff=2s",
+    "governance.limits.max-manifest-size=64KB",
     "governance.metrics.refresh-interval=5s",
     "spring.security.oauth2.resourceserver.jwt.issuer-uri=https://test-issuer"})
 @Import(TestSecurityConfig.class)
@@ -89,6 +89,7 @@ class GovernanceEndToEndIT {
   static final String AUDITOR = TestJwt.token("auditor-1", List.of(), List.of(), List.of("governance-auditor"));
 
   @Autowired JdbcClient jdbc;
+  @Autowired io.micrometer.core.instrument.MeterRegistry meters;
   @Autowired com.itland.governance.application.exceptions.GrantFreshnessGuard grantGuard;
   @Autowired com.itland.governance.infrastructure.persistence.DecisionRepository decisionRepository;
   @Autowired ApprovalWorkflowService workflow;
@@ -573,6 +574,10 @@ class GovernanceEndToEndIT {
     String prometheus = client.get().uri("/actuator/prometheus").exchange().expectStatus().isOk().expectBody(String.class).returnResult().getResponseBody();
     assertThat(prometheus).contains("governance_opa_evaluation_seconds").contains("governance_decisions_total")
         .contains("governance_outbox_pending").contains("governance_approvals_pending").contains("governance_policy_revision_match")
+        .contains("governance_opa_pass_seconds").contains("pass=\"detection\"").contains("pass=\"final\"")
+        .contains("governance_opa_input_size_bytes").contains("governance_opa_findings").contains("governance_opa_grants_selected")
+        .contains("governance_work_pending").contains("governance_work_oldest_age_seconds").contains("governance_outbox_oldest_age_seconds")
+        .contains("governance_policy_release_age_seconds")
         .contains("governance_team_slots_held").contains("governance_execution_outcome_unknown")
         .doesNotContain("governance_usage_snapshots_total").doesNotContain("governance_quota_reservations_open")
         .contains("governance_workflow_jobs_deadletter").contains("governance_workflow_instances_active")
@@ -1570,5 +1575,23 @@ class GovernanceEndToEndIT {
     // A later recurrence finds no exemption: the retention is an ordinary violation again, refused at admission.
     submit(DEV, declared.apply(20), "retention-" + UUID.randomUUID()).expectStatus().isEqualTo(422)
         .expectBody().jsonPath("$.violations[0].policyId").isEqualTo("TOPIC_RETENTION_LIMIT").jsonPath("$.violations[0].disposition").isEqualTo("BLOCKING");
+  }
+
+  @Test
+  @Order(39)
+  void aManifestOverTheSizeLimitIsRefusedWholeWithItsSizeAndTheLimit() {
+    List<Map<String, Object>> topics = new java.util.ArrayList<>();
+    for (int i = 0; i < 1500; i++) topics.add(topic("team-a.bulk.topic-number-" + i, 1));
+    long before = jdbc.sql("SELECT count(*) FROM governance_request").query(Long.class).single();
+
+    submit(DEV, manifest("repo-large", "development", topics, List.of()), "large-" + UUID.randomUUID()).expectStatus().isEqualTo(413)
+        .expectBody().jsonPath("$.code").isEqualTo("MANIFEST_TOO_LARGE").jsonPath("$.details.limit").isEqualTo(65536)
+        .jsonPath("$.details.size").value(size -> assertThat(((Number) size).longValue()).isGreaterThan(65536));
+    submitV2(submission("DRY_RUN", "repo-large", "development", topics), "large-" + UUID.randomUUID()).expectStatus().isEqualTo(413)
+        .expectBody().jsonPath("$.code").isEqualTo("MANIFEST_TOO_LARGE");
+
+    // Nothing was stored and the refusal is counted.
+    assertThat(jdbc.sql("SELECT count(*) FROM governance_request").query(Long.class).single()).isEqualTo(before);
+    assertThat(meters.get("governance.limits.exceeded").tag("limit", "manifest").counter().count()).isEqualTo(2.0);
   }
 }

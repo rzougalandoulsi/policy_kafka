@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Dialog, DialogContent } from './dialog';
 import { Button } from './button';
 
@@ -12,6 +12,7 @@ export function ConfirmDialog({
   title,
   description,
   confirmLabel = 'Confirm',
+  cancelLabel = 'Cancel',
   tone = 'primary',
   onConfirm,
   children,
@@ -22,6 +23,7 @@ export function ConfirmDialog({
   title: ReactNode;
   description?: ReactNode;
   confirmLabel?: string;
+  cancelLabel?: string;
   tone?: 'primary' | 'danger';
   onConfirm: () => Promise<unknown> | unknown;
   children?: ReactNode;
@@ -29,6 +31,10 @@ export function ConfirmDialog({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A refusal belongs to one opening of the dialog.
+  useEffect(() => {
+    if (!open) setError(null);
+  }, [open]);
   const run = async () => {
     setBusy(true);
     setError(null);
@@ -49,7 +55,7 @@ export function ConfirmDialog({
         footer={
           <>
             <Button variant="secondary" onClick={() => onOpenChange(false)} disabled={busy}>
-              Cancel
+              {cancelLabel}
             </Button>
             <Button variant={tone} onClick={run} loading={busy} disabled={disabled}>
               {confirmLabel}

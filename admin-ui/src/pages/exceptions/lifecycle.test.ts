@@ -33,6 +33,12 @@ describe('exceptionSchema (parity with ExceptionAdminService.create)', () => {
     actionTypes: [],
     expiresAt: toDateTimeLocal(new Date(now.getTime() + 24 * 3_600_000)),
     reason: 'load test',
+    constraintKey: '',
+    resourceType: '',
+    repositories: [] as string[],
+    stages: [] as Array<'MANIFEST' | 'ACTION_PLAN'>,
+    operations: [] as Array<'CREATE' | 'UPDATE' | 'DELETE'>,
+    validFrom: '',
   };
   const firstIssue = (v: typeof valid) => {
     const r = schema.safeParse(v);
@@ -69,5 +75,41 @@ describe('exceptionSchema (parity with ExceptionAdminService.create)', () => {
     expect(body.resourcePattern).toBeUndefined();
     expect(body.actionTypes).toEqual(['TOPIC_DELETE']);
     expect(body.expiresAt).toMatch(/Z$/);
+    expect(body).not.toHaveProperty('constraintKey', expect.anything());
+    expect(body.stages).toBeUndefined();
+    expect(body.validFrom).toBeUndefined();
+  });
+  it('sends the narrower scope when it is filled in', () => {
+    const from = toDateTimeLocal(new Date(now.getTime() + 3_600_000));
+    const body = toCreateBody({
+      ...valid,
+      constraintKey: 'MAX_PARTITIONS',
+      resourceType: 'TOPIC',
+      repositories: ['repo-1'],
+      stages: ['ACTION_PLAN'],
+      operations: ['UPDATE'],
+      validFrom: from,
+    });
+    expect(body).toMatchObject({
+      constraintKey: 'MAX_PARTITIONS',
+      resourceType: 'TOPIC',
+      repositories: ['repo-1'],
+      stages: ['ACTION_PLAN'],
+      operations: ['UPDATE'],
+    });
+    expect(body.validFrom).toMatch(/Z$/);
+  });
+  it('rejects a malformed constraint key and a validity that starts after the expiry', () => {
+    expect(firstIssue({ ...valid, constraintKey: 'lower' })?.path).toEqual(['constraintKey']);
+    expect(
+      firstIssue({ ...valid, validFrom: toDateTimeLocal(new Date(now.getTime() + 48 * 3_600_000)) })?.path,
+    ).toEqual(['validFrom']);
+  });
+  it('tells a pending or not yet valid grant from an active one', () => {
+    expect(lifecycleOf({ ...base, status: 'PENDING' }, now)).toBe('pending');
+    expect(lifecycleOf({ ...base, status: 'ACTIVE', validFrom: '2026-11-10T00:00:00Z' }, now)).toBe(
+      'scheduled',
+    );
+    expect(lifecycleOf({ ...base, status: 'ACTIVE', validFrom: '2026-10-01T00:00:00Z' }, now)).toBe('active');
   });
 });

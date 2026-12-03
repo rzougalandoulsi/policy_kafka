@@ -5,7 +5,10 @@ import {
   ApiError,
   apiFetch,
   buildUrl,
+  codedMessage,
   describeError,
+  ifMatch,
+  isRevisionMismatch,
   setTokenProvider,
   setUnauthorizedHandler,
 } from './client';
@@ -13,6 +16,43 @@ import {
 describe('apiFetch', () => {
   it('builds query strings and skips empty values', () => {
     expect(buildUrl('/x', { a: 1, b: '', c: undefined, d: false, e: 'z' })).toBe('/x?a=1&d=false&e=z');
+  });
+
+  it('sends extra headers (If-Match, Idempotency-Key) and supports PATCH', async () => {
+    let seen: Record<string, string | null> = {};
+    server.use(
+      http.patch('/api/thing', ({ request }) => {
+        seen = {
+          ifMatch: request.headers.get('If-Match'),
+          key: request.headers.get('Idempotency-Key'),
+          contentType: request.headers.get('Content-Type'),
+        };
+        return HttpResponse.json({ ok: true });
+      }),
+    );
+    await apiFetch('/api/thing', {
+      method: 'PATCH',
+      body: { a: 1 },
+      headers: { ...ifMatch(7), 'Idempotency-Key': 'k-1' },
+    });
+    expect(seen).toEqual({ ifMatch: '"7"', key: 'k-1', contentType: 'application/json' });
+  });
+
+  it('recognises a stale revision and keeps the code of a refusal', async () => {
+    server.use(
+      http.post('/api/stale', () =>
+        HttpResponse.json(apiError('REVISION_MISMATCH', 'Team x is at revision 8, not 7'), { status: 412 }),
+      ),
+    );
+    const error = await apiFetch('/api/stale', { method: 'POST' }).catch((e: unknown) => e);
+    expect(isRevisionMismatch(error)).toBe(true);
+    expect(codedMessage(error)).toBe('REVISION_MISMATCH: Team x is at revision 8, not 7');
+    expect(
+      codedMessage(
+        new ApiError(400, { code: 'BAD_REQUEST', message: 'Invalid request', errors: ['limit is required'] }),
+      ),
+    ).toBe('BAD_REQUEST: Invalid request (limit is required)');
+    expect(isRevisionMismatch(new Error('x'))).toBe(false);
   });
 
   it('sends the bearer token and parses JSON', async () => {

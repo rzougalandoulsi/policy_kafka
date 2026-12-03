@@ -13,6 +13,7 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Field, Input, Select } from '@/components/ui/form';
 import { JsonView } from '@/components/ui/json-view';
 import { PageHeader } from '@/components/ui/page';
+import { RequestLink } from '@/components/ui/request-link';
 import { Spinner } from '@/components/ui/spinner';
 import { EmptyState, ErrorState } from '@/components/ui/states';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table';
@@ -214,9 +215,7 @@ function AuditTable({ entries }: { entries: AuditEntry[] }) {
                   </span>
                 )}
               </TD>
-              <TD className="mono text-xs">
-                {a.requestId ? <span title={a.requestId}>{shortId(a.requestId)}</span> : '—'}
-              </TD>
+              <TD className="mono text-xs">{a.requestId ? <RequestLink id={a.requestId} short /> : '—'}</TD>
               <TD className="min-w-56">
                 {hasDetails ? (
                   <>
@@ -293,7 +292,7 @@ function DeadLettersSection() {
                   {d.topic} / {d.partition} / {d.offset}
                 </TD>
                 <TD className="mono text-xs">{d.eventId ?? '—'}</TD>
-                <TD className="mono text-xs">{d.requestId ?? '—'}</TD>
+                <TD className="mono text-xs">{d.requestId ? <RequestLink id={d.requestId} /> : '—'}</TD>
                 <TD>
                   <div>{d.reason}</div>
                   {d.error && <div className="mt-1 max-w-md break-words text-xs text-muted">{d.error}</div>}

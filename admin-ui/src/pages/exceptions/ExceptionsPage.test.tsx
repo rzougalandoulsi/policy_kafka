@@ -23,6 +23,37 @@ describe('ExceptionsPage', () => {
     expect(within(table).getByText('Active')).toBeInTheDocument();
   });
 
+  it('shows the constraint, the narrower scope and a grant that is not activated', async () => {
+    server.use(
+      http.get('/api/v1/admin/exceptions', () =>
+        HttpResponse.json([
+          ...exceptions.slice(0, 2),
+          {
+            ...exceptions[0],
+            id: 'exc-pending',
+            policyId: 'TOPIC_NAME_PATTERN',
+            status: 'PENDING',
+            reviewNote: 'Pattern needs review before activation',
+          },
+        ]),
+      ),
+    );
+    renderApp(<ExceptionsPage />, { route: '/exceptions', path: '/exceptions' });
+    const row = (policy: string) => screen.getByRole('link', { name: policy }).closest('tr')!;
+    await screen.findByRole('link', { name: 'MAX_PARTITIONS_PER_TOPIC' });
+    expect(
+      within(row('MAX_PARTITIONS_PER_TOPIC')).getByText('constraint MAX_PARTITIONS'),
+    ).toBeInTheDocument();
+    const scoped = row('TOPIC_DELETE_RESTRICTED');
+    expect(within(scoped).getByText('every constraint')).toBeInTheDocument();
+    expect(within(scoped).getByText('repositories repo-1')).toBeInTheDocument();
+    expect(within(scoped).getByText('stages ACTION_PLAN')).toBeInTheDocument();
+    expect(within(scoped).getByText('TOPIC team-a.legacy.*')).toBeInTheDocument();
+    const pending = row('TOPIC_NAME_PATTERN');
+    expect(within(pending).getByText('Not activated')).toBeInTheDocument();
+    expect(within(pending).getByText('Pattern needs review before activation')).toBeInTheDocument();
+  });
+
   it('filters by lifecycle status client-side', async () => {
     const user = userEvent.setup();
     renderApp(<ExceptionsPage />, { route: '/exceptions', path: '/exceptions' });
@@ -89,9 +120,26 @@ describe('ExceptionsPage', () => {
     expect(within(dialog).getByText('Match')).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: '7d' }));
     await user.type(within(dialog).getByLabelText(/^Reason/), 'load test');
+    await user.type(within(dialog).getByLabelText('Constraint'), 'MAX_PARTITIONS');
+    await user.type(within(dialog).getByLabelText('Resource type'), 'TOPIC');
+    await user.type(within(dialog).getByLabelText('Repositories'), 'repo-1{Enter}');
+    await user.click(
+      within(within(dialog).getByRole('group', { name: 'Stages' })).getByLabelText('ACTION_PLAN'),
+    );
+    await user.click(
+      within(within(dialog).getByRole('group', { name: 'Operations' })).getByLabelText('UPDATE'),
+    );
     await user.click(within(dialog).getByRole('button', { name: 'Create exception' }));
 
     expect(await screen.findByTestId('elsewhere')).toBeInTheDocument(); // navigated to /exceptions/exc-created
+    expect(captured).toMatchObject({
+      constraintKey: 'MAX_PARTITIONS',
+      resourceType: 'TOPIC',
+      repositories: ['repo-1'],
+      stages: ['ACTION_PLAN'],
+      operations: ['UPDATE'],
+    });
+    expect(captured).not.toHaveProperty('validFrom');
     expect(captured).toMatchObject({
       policyId: 'MAX_PARTITIONS_PER_TOPIC',
       teamId: 'team-a',

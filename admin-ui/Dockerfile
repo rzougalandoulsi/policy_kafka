@@ -31,6 +31,7 @@ ENV GOVERNANCE_URL=http://governance:8080 \
     ROLES_CLAIM=roles \
     ADMIN_ROLE=governance-admin \
     AUDITOR_ROLE=governance-auditor \
+    APPROVER_ROLE=governance-approver \
     DEV_TOKEN_LOGIN=false \
     LOCAL_POLICY_ADMIN=true \
     ENV_JS_PATH=/usr/share/nginx/html/env.js \

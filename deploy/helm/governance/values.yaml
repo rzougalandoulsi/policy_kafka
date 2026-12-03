@@ -61,7 +61,9 @@ governance:
   logFormat: ecs
   javaToolOptions: "-XX:MaxRAMPercentage=75"
   # Extra Spring configuration rendered into the governance-config ConfigMap (application.yml overrides), e.g.
-  # governance.workflow.approval-evidence-ttl (how long an approval stays usable for the evaluation that follows it).
+  # governance.workflow.approval-evidence-ttl (how long an approval stays usable for the evaluation that follows it),
+  # governance.limits.* (manifest, OPA input and finding limits) or governance.retention.evidence (an ISO-8601 duration
+  # after which the content of a finished request's evidence is purged; unset keeps everything). See docs/runbook.md.
   config: {}
   # The embedded workflow engine (MyBatis caches, job executor) is included in these figures.
   resources:

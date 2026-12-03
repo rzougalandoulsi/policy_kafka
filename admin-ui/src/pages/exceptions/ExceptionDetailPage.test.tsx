@@ -18,6 +18,31 @@ describe('ExceptionDetailPage', () => {
     expect(screen.getByText('team-a.*')).toBeInTheDocument();
     expect(await screen.findByText('EXCEPTION_CREATED')).toBeInTheDocument();
     expect(screen.getByText('Active')).toBeInTheDocument();
+    // grant model fields
+    expect(screen.getByText('MAX_PARTITIONS')).toBeInTheDocument(); // constraint
+    expect(screen.getByText('the whole team')).toBeInTheDocument();
+    expect(screen.getByText('Stored status').nextElementSibling).toHaveTextContent('ACTIVE');
+    expect(screen.getByText('Revision').nextElementSibling).toHaveTextContent('1');
+    expect(screen.getByText('Valid from').nextElementSibling).toHaveTextContent(/^2026-10-25/);
+  });
+
+  it('spells out a narrower scope and warns about a grant that is not activated', async () => {
+    const scoped = exceptions[1];
+    server.use(
+      http.get(`/api/v1/admin/exceptions/${scoped.id}`, () =>
+        HttpResponse.json({ ...scoped, status: 'PENDING', reviewNote: 'Unsupported pattern' }),
+      ),
+    );
+    renderApp(<ExceptionDetailPage />, { route: `/exceptions/${scoped.id}`, path: '/exceptions/:id' });
+    expect(
+      await screen.findByText(/This exception is not activated and applies to nothing. Unsupported pattern/),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Repositories').nextElementSibling).toHaveTextContent('repo-1');
+    expect(screen.getByText('Resource type').nextElementSibling).toHaveTextContent('TOPIC');
+    expect(screen.getByText('Stages').nextElementSibling).toHaveTextContent('ACTION_PLAN');
+    expect(screen.getByText('Operations').nextElementSibling).toHaveTextContent('DELETE');
+    expect(screen.getByText('Granted to').nextElementSibling).toHaveTextContent('one principal');
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Not activated');
   });
 
   it('expands audit details', async () => {

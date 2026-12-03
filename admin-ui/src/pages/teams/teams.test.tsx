@@ -3,11 +3,12 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { renderApp } from '@/test/render';
 import { server } from '@/test/server';
-import { AUDITOR_TOKEN, teamUsage, teams } from '@/test/fixtures';
+import { AUDITOR_TOKEN, quotaDefinitions, teamGovernance, teamUsage, teams } from '@/test/fixtures';
 import { apiError } from '@/test/handlers';
 import { defaultsFrom, describeTeam, parseEnvironments, teamSchema, toBody } from './teamSchema';
 import { TeamsPage, quotaSummary } from './TeamsPage';
 import { TeamDetailPage, capacityRows } from './TeamDetailPage';
+import { limitsForEnvironment, quotaRows, scopedLimits } from './teamLimits';
 
 const ADMIN = '/api/v1/admin';
 
@@ -60,9 +61,30 @@ describe('teamSchema', () => {
 
   it('computes headroom per quota key and environment', () => {
     const rows = capacityRows(teamUsage, { topics: 25, topicPartitions: 200 }, 'production');
-    expect(rows.find((r) => r.key === 'topics')).toEqual({ key: 'topics', current: 1, reserved: 2, quota: 25, headroom: 22 });
-    expect(rows.find((r) => r.key === 'topicPartitions')).toEqual({ key: 'topicPartitions', current: 6, reserved: 128, quota: 200, headroom: 66 });
+    expect(rows.find((r) => r.key === 'topics')).toEqual({ key: 'topics', current: 1, limit: 25, headroom: 24 });
+    expect(rows.find((r) => r.key === 'topicPartitions')).toEqual({ key: 'topicPartitions', current: 6, limit: 200, headroom: 194 });
     expect(rows.find((r) => r.key === 'identityPools')?.headroom).toBeUndefined();
+  });
+
+  it('resolves the limit of an environment: its own scope first, then the one for each environment', () => {
+    const limits = scopedLimits(teamGovernance, quotaDefinitions);
+    expect(limitsForEnvironment(limits, 'production')).toEqual({ topics: 20, topicPartitions: 200 });
+    expect(limitsForEnvironment(limits, 'development')).toEqual({ topics: 20, topicPartitions: 100 });
+    // Without a governance profile only the enabled global definitions apply.
+    expect(limitsForEnvironment(scopedLimits(undefined, quotaDefinitions), 'production')).toEqual({ topics: 20, topicPartitions: 100 });
+  });
+
+  it('lists one quota row per metric and scope with definition, override and effective limit', () => {
+    const rows = quotaRows(teamGovernance, quotaDefinitions);
+    const find = (metric: string, scopeKey: string) => rows.find((r) => r.metric === metric && r.scopeKey === scopeKey)!;
+    expect(rows).toHaveLength(4);
+    expect(find('CONNECTORS', 'EACH_ENVIRONMENT').effective).toBeUndefined(); // definition not enforced
+    expect(find('TOPIC_PARTITIONS', 'ENV:production')).toMatchObject({
+      override: { limitValue: 200 },
+      effective: { limit: 200, source: 'TEAM_OVERRIDE' },
+    });
+    expect(find('TOPIC_PARTITIONS', 'ENV:production').definition).toBeUndefined();
+    expect(find('TOPICS', 'EACH_ENVIRONMENT')).toMatchObject({ definition: { defaultLimit: 20 }, effective: { limit: 20 } });
   });
 });
 
@@ -136,17 +158,28 @@ describe('TeamsPage', () => {
 });
 
 describe('TeamDetailPage', () => {
-  it('shows configuration, capacity with headroom, repositories and reservations', async () => {
+  it('shows configuration and, per environment, reported usage against the effective limit with its report time', async () => {
     renderApp(<TeamDetailPage />, { route: '/teams/team-a', path: '/teams/:teamId' });
     expect(await screen.findByRole('heading', { name: /team-a/ })).toBeInTheDocument();
     expect(screen.getByText('topics ≤ 25')).toBeInTheDocument();
-    const production = await screen.findByRole('table', { name: 'Capacity in production' });
-    const partitions = within(production).getAllByRole('row').find((r) => within(r).queryByText('topicPartitions'));
-    expect(partitions).toBeDefined();
-    expect(within(partitions!).getByText('128')).toBeInTheDocument(); // reserved
-    expect(within(partitions!).getByText('66')).toBeInTheDocument(); // headroom
-    const repos = screen.getByRole('table', { name: 'Repositories' });
-    expect(within(repos).getAllByRole('row').slice(1)).toHaveLength(3);
+    const production = await screen.findByRole('table', { name: 'Usage in production' });
+    const cells = (table: HTMLElement, key: string) =>
+      within(within(table).getAllByRole('row').find((r) => within(r).queryByText(key))!)
+        .getAllByRole('cell')
+        .map((c) => c.textContent);
+    // used 6 of the team override of 200 for production
+    await waitFor(() => expect(cells(production, 'topicPartitions')).toEqual(['topicPartitions', '6', '200', '194']));
+    expect(cells(production, 'identityPools')).toEqual(['identityPools', '0', 'no limit', '—']);
+    // development falls back to the limit for each environment
+    expect(cells(screen.getByRole('table', { name: 'Usage in development' }), 'topicPartitions')).toEqual([
+      'topicPartitions',
+      '10',
+      '100',
+      '90',
+    ]);
+    expect(screen.getByRole('heading', { name: /^production as of 2026-11-01/ })).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Repositories' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Reservations' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Edit' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Reset to defaults' })).toBeInTheDocument();
   });

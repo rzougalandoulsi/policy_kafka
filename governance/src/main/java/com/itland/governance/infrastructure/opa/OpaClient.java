@@ -154,6 +154,12 @@ public class OpaClient {
 
   private static Throwable mapError(Throwable e) {
     if (e instanceof OpaException) return e;
+    for (Throwable t = e; t != null; t = t.getCause()) {
+      // The answer is larger than the buffer limit (spring.codec.max-in-memory-size): refused whole, never read in part.
+      if (t instanceof org.springframework.core.io.buffer.DataBufferLimitException) {
+        return new OpaException("OPA_RESULT_TOO_LARGE", "The OPA result exceeds the response size limit (spring.codec.max-in-memory-size): " + t.getMessage(), e, false);
+      }
+    }
     if (e instanceof WebClientRequestException || e instanceof TimeoutException
         || e instanceof io.netty.handler.timeout.ReadTimeoutException) {
       return new OpaException("OPA unreachable: " + e.getMessage(), e, true);

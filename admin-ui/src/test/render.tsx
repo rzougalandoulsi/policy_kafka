@@ -14,6 +14,7 @@ export const testConfig = loadConfig({
   rolesClaim: 'roles',
   adminRole: 'governance-admin',
   auditorRole: 'governance-auditor',
+  approverRole: 'governance-approver',
   devTokenLogin: true,
   localPolicyAdmin: true,
 });
