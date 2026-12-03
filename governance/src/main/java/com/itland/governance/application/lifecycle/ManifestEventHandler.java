@@ -184,10 +184,77 @@ public class ManifestEventHandler {
   }
 
   /** Result of {@link #preparePlan}: either the event is finished, or a stored plan waits for its evaluation. */
-  public record PlanStep(Outcome finished, ManifestRequest proposed, ProposedPlan plan, String eventId, UsageFingerprint usage) {
+  public record PlanStep(Outcome finished, ManifestRequest proposed, ProposedPlan plan, String eventId, UsageFingerprint usage, String approvalId) {
+    public PlanStep(Outcome finished, ManifestRequest proposed, ProposedPlan plan, String eventId, UsageFingerprint usage) {
+      this(finished, proposed, plan, eventId, usage, null);
+    }
+
     public boolean needsEvaluation() {
       return finished == null;
     }
+
+    /** The plan is evaluated again because the approval case that held it was approved. */
+    public boolean afterApproval() {
+      return approvalId != null;
+    }
+  }
+
+  /**
+   * Step 1 of the re-evaluation that follows an approved stage 2 case, in one transaction. The case binds one stored
+   * plan by id and digest: only that plan, still the request's current one, can be evaluated with its evidence. When
+   * the confirmed state moved past the plan, the plan is dropped at the Orchestrator and a new one is requested (the
+   * new plan has another digest, so the approval does not carry over); once the plan attempts are used up the request
+   * ends as STALE_PLAN.
+   */
+  public PlanStep prepareRevalidation(com.itland.governance.domain.approval.ApprovalCase approval, String actor) {
+    ManifestRequest request = requests.findById(approval.requestId()).orElseThrow();
+    if (request.status() != RequestStatus.PENDING_APPROVAL_STAGE2 || !approval.planId().equals(request.planId())) {
+      log.info("Request {} is {} on plan {} after approval {}; nothing to release", request.id(), request.status(), request.planId(), approval.id());
+      return finished(Outcome.ignored("REQUEST_MOVED"));
+    }
+    ProposedPlan plan = plans.findByPlanId(approval.planId()).orElseThrow(() -> new IllegalStateException("Approved plan no longer stored"));
+    if (!plan.planDigest().equals(approval.planDigest())) {
+      throw new IllegalStateException("Approval " + approval.id() + " does not refer to the request's current plan");
+    }
+    Optional<Long> latest = plans.latestStateVersion(request.teamId(), request.repositoryId(), request.environment());
+    if (latest.isPresent() && latest.get() > plan.stateVersion()) {
+      Instant now = clock.instant();
+      String message = "Plan computed against state version " + plan.stateVersion() + " but repository is at " + latest.get();
+      String rejectId = publisher.enqueueReject(request, plan.planId(), plan.planDigest(), approval.openingEvaluationId(), "STALE_PLAN", List.of());
+      Map<String, Object> details = new java.util.LinkedHashMap<>();
+      details.put("approvalId", approval.id());
+      details.put("planId", plan.planId());
+      details.put("result", "STALE");
+      details.put("outboxId", rejectId);
+      requestPlans.mark(plan.planId(), RequestPlan.Status.STALE, now);
+      int attempts = requestPlans.findByRequest(request.id()).size();
+      if (attempts < maxPlanAttempts) {
+        ManifestRequest waiting = transition(request, RequestStatus.SUBMITTED, message + "; requesting attempt " + (attempts + 1), null, null, null, null);
+        requests.reasonCode(request.id(), "PLAN_STALE_REPLANNING");
+        details.put("attempt", attempts + 1);
+        details.put("submitOutboxId", publisher.enqueueSubmit(waiting));
+        audit.record(actor, "APPROVAL_RELEASE_STALE", "manifest_request", request.id(), request.id(), details);
+        audit.record("system", "REQUEST_REPLANNED", "manifest_request", request.id(), request.id(),
+            Map.of("stalePlanId", plan.planId(), "attempt", attempts + 1, "approvalId", approval.id()));
+        return finished(Outcome.ok("REPLANNED"));
+      }
+      transition(request, RequestStatus.STALE_PLAN, message + "; resubmit to replan", null, null, null, null);
+      audit.record(actor, "APPROVAL_RELEASE_STALE", "manifest_request", request.id(), request.id(), details);
+      return finished(Outcome.ok("STALE_PLAN"));
+    }
+    return new PlanStep(null, request, plan, null, fingerprint(request, plan), approval.id());
+  }
+
+  /** The re-evaluation after an approval could not be obtained within the retry budget: the plan is dropped, the request fails. */
+  public void revalidationExhausted(com.itland.governance.domain.approval.ApprovalCase approval, String error) {
+    ManifestRequest request = requests.findById(approval.requestId()).orElseThrow();
+    if (request.status() != RequestStatus.PENDING_APPROVAL_STAGE2 || !approval.planId().equals(request.planId())) return;
+    transition(request, RequestStatus.FAILED, "Policy evaluation unavailable after approval: " + error, null, null, null, null);
+    requests.reasonCode(request.id(), "POLICY_EVALUATION_UNAVAILABLE");
+    publisher.enqueueReject(request, approval.planId(), approval.planDigest(), null, "EVALUATION_ERROR", List.of());
+    requestPlans.mark(approval.planId(), RequestPlan.Status.DISCARDED, clock.instant());
+    audit.record("system", "APPROVAL_REVALIDATION_EXHAUSTED", "manifest_request", request.id(), request.id(),
+        Map.of("approvalId", approval.id(), "error", error == null ? "" : error));
   }
 
   /**
@@ -278,7 +345,8 @@ public class ManifestEventHandler {
   public Outcome completePlan(PlanStep step, GovernanceDecision decision) {
     ManifestRequest proposed = requests.findById(step.proposed().id()).orElseThrow();
     ProposedPlan plan = step.plan();
-    if (proposed.status() != RequestStatus.PLAN_PROPOSED || !plan.planId().equals(proposed.planId())) {
+    RequestStatus expected = step.afterApproval() ? RequestStatus.PENDING_APPROVAL_STAGE2 : RequestStatus.PLAN_PROPOSED;
+    if (proposed.status() != expected || !plan.planId().equals(proposed.planId())) {
       // Cancelled, closed or replanned while the evaluation ran: the decision is evidence only.
       decisions.insert(decision);
       log.info("Request {} is {} after the evaluation of plan {}; decision {} recorded only", proposed.id(), proposed.status(), plan.planId(), decision.id());
@@ -308,27 +376,36 @@ public class ManifestEventHandler {
     audit.record("system", "STAGE2_DECISION", "manifest_request", proposed.id(), proposed.id(),
         Map.of("decisionId", decision.id(), "type", decision.type().name(), "planId", plan.planId(), "policyRevision", decision.policyRevision(),
             "shadowFindings", decision.shadowViolations().size() + decision.shadowApprovals().size()));
+    if (step.afterApproval()) {
+      audit.record("system", "APPROVAL_RELEASE_STAGE2", "manifest_request", proposed.id(), proposed.id(),
+          Map.of("approvalId", step.approvalId(), "decisionId", decision.id(), "result", decision.type().name(), "planId", plan.planId()));
+    }
     String eventId = step.eventId();
     if (proposed.dryRun()) {
       return completeDryRun(proposed, plan, decision, eventId);
     }
     switch (decision.type()) {
       case ALLOW -> {
-        transition(proposed, RequestStatus.PLAN_AUTHORIZED, "Stage 2 allowed", eventId, null, null, null);
+        transition(proposed, RequestStatus.PLAN_AUTHORIZED, step.afterApproval() ? "Approved; plan authorized" : "Stage 2 allowed", eventId, null, null, null);
         requestPlans.mark(plan.planId(), RequestPlan.Status.DISPATCHED, clock.instant());
         reservations.reserve(proposed, plan, decision.id());
         publisher.enqueueAuthorize(proposed, plan, decision.id());
         return Outcome.ok("AUTHORIZED");
       }
       case DENY -> {
-        transition(proposed, RequestStatus.PLAN_REJECTED, "Denied by policy: " + decision.blockingViolations().stream().map(v -> v.policyId()).distinct().toList(), eventId, null, null, null);
+        transition(proposed, RequestStatus.PLAN_REJECTED, (step.afterApproval() ? "Denied on re-evaluation after approval: " : "Denied by policy: ") + decision.blockingViolations().stream().map(v -> v.policyId()).distinct().toList(), eventId, null, null, null);
         publisher.enqueueReject(proposed, plan.planId(), plan.planDigest(), decision.id(), "POLICY_DENIED", decision.blockingViolations());
         requestPlans.mark(plan.planId(), RequestPlan.Status.DISCARDED, clock.instant());
         return Outcome.ok("REJECTED");
       }
       case REQUIRE_APPROVAL -> {
-        transition(proposed, RequestStatus.PENDING_APPROVAL_STAGE2, "Approval required: " + decision.enforcedApprovals().stream().map(a -> a.policyId()).distinct().toList(), eventId, null, null, null);
-        approvals.open(proposed, decision, GovernanceStage.ACTION_PLAN, decision.enforcedApprovals(), plan.planDigest(), plan.planId(), plan.planDigest());
+        if (step.afterApproval()) {
+          // Still outstanding with the evidence in hand: one more round, on the same plan, for what is missing.
+          requests.reasonCode(proposed.id(), "APPROVAL_REQUIRED_AGAIN");
+        } else {
+          transition(proposed, RequestStatus.PENDING_APPROVAL_STAGE2, "Approval required: " + decision.enforcedApprovals().stream().map(a -> a.policyId()).distinct().toList(), eventId, null, null, null);
+        }
+        approvals.open(proposed, decision, GovernanceStage.ACTION_PLAN, plan);
         return Outcome.ok("PENDING_APPROVAL");
       }
       default -> throw new IllegalStateException("Unexpected decision type " + decision.type());

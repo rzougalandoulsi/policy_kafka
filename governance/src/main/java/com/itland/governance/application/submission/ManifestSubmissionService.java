@@ -65,13 +65,16 @@ public class ManifestSubmissionService {
   private static final java.time.Duration ADMISSION_TIMEOUT = java.time.Duration.ofSeconds(30);
 
   private final com.itland.governance.application.teams.TeamGovernanceService teams;
+  private final com.itland.governance.application.exceptions.GrantFreshnessGuard grantGuard;
 
   public ManifestSubmissionService(ManifestRequestRepository requests, DecisionRepository decisions, PolicyEvaluationService evaluation,
                                    ApprovalWorkflowService approvals, ManifestCommandPublisher publisher, TeamAuthorization authorization,
                                    AuditService audit, Blocking blocking, Clock clock,
                                    RequestArtifactRepository artifacts, WorkItemRepository work, Json json,
-                                   com.itland.governance.application.teams.TeamGovernanceService teams) {
+                                   com.itland.governance.application.teams.TeamGovernanceService teams,
+                                   com.itland.governance.application.exceptions.GrantFreshnessGuard grantGuard) {
     this.teams = teams;
+    this.grantGuard = grantGuard;
     this.requests = requests;
     this.decisions = decisions;
     this.evaluation = evaluation;
@@ -223,7 +226,7 @@ public class ManifestSubmissionService {
         if (request.dryRun()) {
           requests.reasonCode(requestId, "MANIFEST_APPROVAL_REQUIRED");
         } else {
-          approvals.open(request, decision, GovernanceStage.REQUEST, decision.enforcedApprovals(), request.manifestDigest(), null, null);
+          approvals.open(request, decision, GovernanceStage.REQUEST, null);
         }
       }
       default -> { }
@@ -233,6 +236,69 @@ public class ManifestSubmissionService {
             "configurationVersion", decision.configurationVersion(), "violations", decision.violations().size(),
             "shadowFindings", decision.shadowViolations().size() + decision.shadowApprovals().size()));
     return new Outcome(requests.findById(requestId).orElseThrow(), decision, false);
+  }
+
+  /**
+   * The re-evaluation that follows an approved stage 1 case, applied in one transaction. The evaluation ran with the
+   * approval evidence, so its outcome is the policies' answer: submit, deny, or one more approval round for whatever is
+   * still outstanding (a requirement the evidence does not cover, or evidence the policies no longer accept).
+   * Returns false when a grant used by the decision changed meanwhile and the evaluation must run again.
+   */
+  public boolean applyAfterApproval(String requestId, String approvalId, GovernanceDecision decision, String actor) {
+    ManifestRequest request = requests.findById(requestId).orElseThrow();
+    if (request.status() != RequestStatus.PENDING_APPROVAL_STAGE1) {
+      log.info("Request {} is {} after approval {}; decision {} recorded only", requestId, request.status(), approvalId, decision.id());
+      decisions.insert(decision);
+      return true;
+    }
+    if (decision.type() == DecisionType.ERROR) {
+      requests.reasonCode(requestId, "POLICY_EVALUATION_RETRY");
+      return true;
+    }
+    if (grantGuard.firstStale(decision, clock.instant()).isPresent()) return false;
+    decisions.insert(decision);
+    requests.reasonCode(requestId, null);
+    Instant now = clock.instant();
+    String outboxId = null;
+    switch (decision.type()) {
+      case ALLOW -> {
+        move(request, RequestStatus.SUBMITTED, "Approved; submitted to orchestrator", now);
+        outboxId = publisher.enqueueSubmit(request);
+      }
+      case DENY -> move(request, RequestStatus.STAGE1_DENIED, "Denied on re-evaluation after approval: "
+          + decision.blockingViolations().stream().map(v -> v.policyId()).distinct().toList(), now);
+      case REQUIRE_APPROVAL -> {
+        requests.reasonCode(requestId, "APPROVAL_REQUIRED_AGAIN");
+        approvals.open(request, decision, GovernanceStage.REQUEST, null);
+      }
+      default -> throw new IllegalStateException("Unexpected decision type " + decision.type());
+    }
+    Map<String, Object> details = new java.util.LinkedHashMap<>();
+    details.put("approvalId", approvalId);
+    details.put("decisionId", decision.id());
+    details.put("result", decision.type().name());
+    if (outboxId != null) details.put("outboxId", outboxId);
+    audit.record(actor, "APPROVAL_RELEASE_STAGE1", "manifest_request", requestId, requestId, details);
+    return true;
+  }
+
+  /** The re-evaluation after an approval could not be obtained within the retry budget: a technical failure, never a release. */
+  public void revalidationExhausted(String requestId, String approvalId, String error) {
+    blocking.transactionalVoid(() -> {
+      ManifestRequest request = requests.findById(requestId).orElseThrow();
+      if (request.status() != RequestStatus.PENDING_APPROVAL_STAGE1) return;
+      move(request, RequestStatus.FAILED, "Policy evaluation unavailable after approval: " + error, clock.instant());
+      requests.reasonCode(requestId, "POLICY_EVALUATION_UNAVAILABLE");
+      audit.record("system", "APPROVAL_REVALIDATION_EXHAUSTED", "manifest_request", requestId, requestId,
+          Map.of("approvalId", approvalId, "error", error == null ? "" : error));
+    });
+  }
+
+  private void move(ManifestRequest request, RequestStatus target, String reason, Instant now) {
+    if (!requests.transition(request.id(), request.version(), request.status(), target, reason, null, null, null, null, now)) {
+      throw new IllegalStateException("Concurrent modification of request " + request.id());
+    }
+    log.info("Request {} {} -> {} ({})", request.id(), request.status(), target, reason);
   }
 
   private GovernanceDecision latestDecision(String requestId) {

@@ -24,11 +24,9 @@ step by step, Artifactory layout, re-runs), `deploy/helm/governance/README.md` (
 | `governance_outbox_pending` / `governance_outbox_failed` | Kafka publishing backlog / commands whose publication attempts are used up (`kafka_outbox.status = 'BLOCKED'`, alert on > 0) |
 | `governance_inbox_retry` / `governance_kafka_deadletters_open` | events stored and not processed yet (`kafka_inbox.status = 'RECEIVED'`; their retries are carried by `governance_work_item`) / dead letters (alert on open > 0) |
 | `governance_approvals_pending` | human backlog |
-| `governance_approvals_legacy_pending` | pending approvals still owned by the legacy implementation (ADR 0011): must be 0 everywhere before the legacy code is removed |
-| `governance_approvals_resolved_total{stage,status,engine}` | approval outcomes by the implementation that produced them |
+| `governance_approvals_resolved_total{stage,status}` | approval case outcomes |
 | `governance_workflow_instances_active`, `governance_workflow_timers_pending` | running approval processes and their deadline timers |
 | `governance_workflow_jobs_deadletter` | engine jobs that exhausted their retries (a deadline whose effects failed): alert on > 0, see "Approval workflow operations" |
-| `governance_workflow_shadow_outcomes_total{stage,outcome,match}` | shadow mode only: whether the mirrored process agreed with the legacy outcome |
 | `governance_shadow_findings_total{policyId,kind}` | what a shadow-mode policy would have denied / sent to approval; the soak evidence before flipping it to enforce |
 | `governance_usage_snapshots_total{outcome}` / `governance_usage_stale_total` | confirmed-state records consumed from `teams.repo.manifest` / stage 2 evaluations deferred because the snapshot lagged the plan (alert when `stale` keeps rising: the usage consumer is behind or the topic is unreadable) |
 | `governance_quota_reservations_open`, `governance_quota_reservations_total{outcome}` | capacity held by authorised plans still in flight; `EXPIRED` rising means plans are authorised but never reported back |
@@ -54,7 +52,8 @@ step by step, Artifactory layout, re-runs), `deploy/helm/governance/README.md` (
 | `TEAM_QUOTA_EXCEEDED` although the team "has room" | reservations of in-flight plans count; or confirmed usage includes another repository of the team | `GET /api/v1/admin/teams/{id}/usage` (capacity per environment, repositories, open reservations) |
 | 409 `TEAM_CONFIGURATION_EXTERNAL` on a team edit | the team is owned by an external registry | edit the registry, or save with `source=governance` to take ownership (audited) |
 | Dead letters | poison record or handler bug | `GET /api/v1/admin/dead-letters`, fix, `POST /api/v1/admin/dead-letters/{id}/resolve` |
-| 409 `APPROVAL_RULE` "re-evaluation unavailable" on a verdict | OPA could not re-evaluate at release; the verdict was rolled back | fix OPA, the approver retries the same verdict |
+| Case `APPROVED`, request still `PENDING_APPROVAL_*` with reason code `POLICY_EVALUATION_RETRY` | the evaluation that follows the approval failed (OPA, bundle revisions); the vote is kept | fix OPA; the `REVALIDATE_APPROVAL` work item retries by itself. After `governance.work.max-attempts` the request is `FAILED` (`POLICY_EVALUATION_UNAVAILABLE`) and must be resubmitted |
+| Request back in `PENDING_APPROVAL_*` after an approval, reason code `APPROVAL_REQUIRED_AGAIN` | the policies still ask for an approval with the evidence in hand: a new requirement, changed approver groups or quorum, or evidence past `governance.workflow.approval-evidence-ttl` | a new case (next round) is open for what is outstanding; it needs its own votes |
 | 409 `STATE_CONFLICT` "has no open verdict task" | the approval's process is not waiting for a verdict (dead-lettered deadline, process ended) | `governance_workflow_jobs_deadletter`, "Approval workflow operations" |
 | Request stuck in `PENDING_APPROVAL_*` past the TTL | the deadline job dead-lettered (OPA or database failure during expiry) | move the dead-letter job back, see "Approval workflow operations" |
 | Bundle `FAILED` (local mode) | OPA could not load it; previous version restored automatically by `verifyActivation` | fix the bundle, upload a new revision. Release mode has no automatic rollback: see "A promotion that never becomes ready" |
@@ -240,23 +239,26 @@ and cannot be decided afterwards (`EVALUATION_INCOMPLETE`, missing `facts`): can
 While the two code bases share one repository, `policies/scripts/check-contract-sync.sh` keeps the two schema copies
 identical; after the extraction Governance pins a published contracts version (`policies/docs/contract.md`).
 
-## Approval workflow operations (ADR 0011)
+## Approval workflow operations (ADR 0011, ADR 0012)
 Approvals run on the embedded Flowable engine: definitions under `governance/src/main/resources/processes/`, state
-in the `ACT_*` tables of the governance database, deadlines as engine timer jobs, `approval_request` as the public
-record (`engine`, `processInstanceId`).
+in the `ACT_*` tables of the governance database, deadlines as engine timer jobs, `approval_case` and
+`approval_action` as the public record and the evidence. The process ends with the human outcome; what follows an
+approved case is the `REVALIDATE_APPROVAL` work item (`governance_work_item`).
 
-- **Engine mode**: `governance.workflow.engine` (`GOVERNANCE_WORKFLOW_ENGINE`, Helm `governance.config`), one of
-  `flowable` (default), `shadow` (legacy authoritative, process mirrored and compared, nothing released by the
-  engine) and `legacy`. Only *new* approvals follow the flag; every row keeps the implementation it was opened with.
-  Rollout per environment: `shadow` until `governance_workflow_shadow_outcomes_total{match="false"}` stays flat
-  (timer mismatches against a still pending legacy row are expected: the legacy sweep runs later), then `flowable`.
-- **Drain gate**: `governance_approvals_legacy_pending` (or
-  `SELECT count(*) FROM approval_request WHERE engine = 'LEGACY' AND status = 'PENDING'`) must be 0 in every
-  environment before the cleanup release that deletes `ApprovalExpiryJob`, `ApprovalRules.outcome`,
-  `ApprovalReleaseService`, the legacy branch of `ApprovalService` / `ApprovalWorkflowService`, the shadow mode and
-  `ShadowOutcomeRecorder`, the `shadowOnly` sequence flows of the two BPMN files and the quorum unit tests. Legacy rows
-  are decided through the same API and expire through the sweep (`governance.workflow.approval-expiry-interval`) until
-  then; nothing is migrated silently.
+- **Upgrade to this version.** V15 converts `approval_request` / `approval_decision` into cases and votes; the old
+  tables stay, unread. `governance.workflow.engine` / `GOVERNANCE_WORKFLOW_ENGINE` no longer exists: remove it from
+  values files (an unknown property is ignored). Open approvals keep working: instances started on the earlier
+  definitions finish through the same handlers (`ApprovalWorkflowIT.instancesStartedOnTheFirstDefinitionsFinishUnderThisBuild`),
+  and pending approvals that had no process instance (legacy mode) get one at startup (audit `APPROVAL_ADOPTED`).
+  Check after the first start: `SELECT count(*) FROM approval_case WHERE status_projection = 'PENDING' AND flowable_process_instance_id IS NULL` is 0.
+  A converted approval that recorded no approval policy carries one generic requirement (`APPROVAL`); once approved,
+  the evaluation that follows does not recognise it and opens a normal round for the real requirements.
+- **Approver settings.** Defaults come from the active approval configuration; `approvals.requirements.<policyId>`
+  (and `approvals.defaults`) in the policy configuration override them per approval policy. A change applies to
+  cases opened afterwards, and to the evaluation that follows an approval: raising a quorum while a case is open
+  makes that evaluation ask for another round.
+- **Stuck after approval.** `SELECT id, status, attempt_count, last_error_code FROM governance_work_item WHERE work_type = 'REVALIDATE_APPROVAL' AND status <> 'DONE'`.
+  `READY` with a rising attempt count is retrying; `BLOCKED` means the budget was spent and the request was failed.
 - **Dead-letter job** (`governance_workflow_jobs_deadletter > 0`): a deadline whose effects (request transition,
   REJECT_PLAN outbox row, reservation release) failed three times. The Orchestrator still holds the plan. Fix the
   cause (OPA is not involved in expiry; look for database errors in the `gov-workflow-*` thread logs), then move the

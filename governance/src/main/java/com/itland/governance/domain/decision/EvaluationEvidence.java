@@ -29,7 +29,13 @@ public record EvaluationEvidence(
     List<Finding> findings,
     /** Outstanding approval requirements as OPA returned them (JSON array). */
     String requirementsJson,
-    String requirementsDigest) {
+    String requirementsDigest,
+    /** Approval cases whose evidence was handed to the final pass. */
+    List<String> approvalEvidenceRefs) {
+
+  public EvaluationEvidence {
+    approvalEvidenceRefs = approvalEvidenceRefs == null ? List.of() : List.copyOf(approvalEvidenceRefs);
+  }
 
   public static final String COMPLETED = "COMPLETED";
   public static final String FAILED = "FAILED";

@@ -61,7 +61,7 @@ governance:
   logFormat: ecs
   javaToolOptions: "-XX:MaxRAMPercentage=75"
   # Extra Spring configuration rendered into the governance-config ConfigMap (application.yml overrides), e.g.
-  # governance.workflow.engine (flowable | shadow | legacy, ADR 0011) during the approval engine rollout.
+  # governance.workflow.approval-evidence-ttl (how long an approval stays usable for the evaluation that follows it).
   config: {}
   # The embedded workflow engine (MyBatis caches, job executor) is included in these figures.
   resources:

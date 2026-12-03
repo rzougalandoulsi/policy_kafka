@@ -10,7 +10,7 @@ violations := destructive.violations | approval.findings
 
 # One requirement per approval policy, covering every enforced finding of that policy and bound to the exact target:
 # the manifest while it is admitted, the plan afterwards. Who may approve, how many and for how long comes from
-# approvals.requirements[policyId], with conservative defaults.
+# approvals.requirements[policyId] over approvals.defaults, with conservative values when neither says.
 approval_requirements contains {
 	"requirementId": policy_id,
 	"requirementVersion": 1,
@@ -32,7 +32,11 @@ enforced contains f if {
 	f.enforcement == "enforce"
 }
 
-settings(policy_id) := object.get(h.config.approvals, ["requirements", policy_id], {})
+# approvals.defaults applies to every approval policy; approvals.requirements[policyId] overrides it for one.
+settings(policy_id) := object.union(
+	object.get(h.config.approvals, "defaults", {}),
+	object.get(h.config.approvals, ["requirements", policy_id], {}),
+)
 
 target := {"kind": "PLAN", "manifestDigest": input.request.manifestDigest, "planDigest": input.plan.digest} if h.stage_plan
 

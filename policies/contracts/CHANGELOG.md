@@ -7,6 +7,12 @@ renamed or removed fields bump the major. A major bump ships Governance first (i
 (`contracts/opa/` in policy_kafka, packaged in the contracts jar); `scripts/check-contract-sync.sh` keeps both copies
 equal while the two code bases share one repository.
 
+## 3.0, parameters (2026-12-03)
+No schema change. `configuration.parameters.approvals.defaults` is read by the `changes` bundle as the base of every
+approval requirement (`eligibleGroups`, `quorum`, `requesterMayApprove`, `expiresAfterSeconds`);
+`approvals.requirements[policyId]` still overrides it per policy. Governance now sends `approvalEvidence` in the final
+input (it was always empty before) for the approved cases of the same request, stage and target.
+
 ## 3.0 (2026-12-02)
 Breaking. The six bundles and Governance moved together; the 2.0 schemas (`input.schema.json`, `output.schema.json`) and
 the single document `data.governance.core.decision` are gone. Schemas live under `v3/`, with the worked example of the

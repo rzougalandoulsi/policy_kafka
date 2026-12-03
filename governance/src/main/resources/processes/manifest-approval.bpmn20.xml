@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Stage 1 approval (ADR 0011): OPA returned REQUIRE_APPROVAL for a submitted manifest. Verdicts are collected by the
-  shared sub-process; the deadline is an interrupting timer (approvalDeadline, the TTL of the approval configuration)
-  and a terminal Orchestrator event cancels the approval through the approvalCancelled message. After the human
-  outcome the manifest is revalidated with OPA (the only policy decision point); the gateway branches only on OPA's
-  result. Service tasks are synchronous: they run inside the approver's transaction, so an OPA failure rolls the
-  verdict back and the approver retries. Delegates are Spring beans (delegateExpression); no class names, no field
-  injection, no approver identities in this file.
+  Stage 1 approval (ADR 0011, ADR 0012): the final evaluation of a submitted manifest left approval requirements
+  outstanding. Votes are collected by the shared sub-process; the deadline is an interrupting timer (approvalDeadline,
+  the shortest expiry among the requirements) and a request that ends otherwise cancels the approval through the
+  approvalCancelled message. The process records the human outcome and stops there: on APPROVED Governance stores the
+  approval evidence and schedules the policy re-evaluation as durable work in the same transaction as the last vote,
+  and that work, not this process, submits the manifest, denies it or opens another round. Delegates are Spring beans
+  (delegateExpression); no class names, no field injection, no approver identities in this file.
 -->
 <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
              xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
@@ -16,7 +16,7 @@
   <message id="approvalCancelled" name="approvalCancelled"/>
 
   <process id="governance-manifest-approval" name="Manifest approval (stage 1)" isExecutable="true">
-    <documentation>v1: decide, revalidate, SUBMIT_MANIFEST or STAGE1_DENIED; timer and cancellation boundaries.</documentation>
+    <documentation>v2: decide, record the outcome; the re-evaluation and the release are durable work; timer and cancellation boundaries.</documentation>
 
     <startEvent id="start"/>
     <sequenceFlow id="toDecide" sourceRef="start" targetRef="decide"/>
@@ -32,6 +32,7 @@
         <flowable:in source="requesterId" target="requesterId"/>
         <flowable:in source="separationOfDuties" target="separationOfDuties"/>
         <flowable:in source="approvedCount" target="approvedCount"/>
+        <flowable:in source="requirementsSatisfied" target="requirementsSatisfied"/>
         <flowable:out source="approvalOutcome" target="approvalOutcome"/>
         <flowable:out source="verdict" target="verdict"/>
         <flowable:out source="approverId" target="approverId"/>
@@ -53,35 +54,16 @@
 
     <sequenceFlow id="toOutcome" sourceRef="decide" targetRef="outcome"/>
     <exclusiveGateway id="outcome" name="Human outcome"/>
-    <sequenceFlow id="approved" name="APPROVED" sourceRef="outcome" targetRef="revalidateManifest">
+    <sequenceFlow id="approved" name="APPROVED" sourceRef="outcome" targetRef="recordApproval">
       <conditionExpression xsi:type="tFormalExpression">${approvalOutcome == 'APPROVED'}</conditionExpression>
     </sequenceFlow>
     <sequenceFlow id="rejected" name="REJECTED" sourceRef="outcome" targetRef="rejectAfterVerdict">
       <conditionExpression xsi:type="tFormalExpression">${approvalOutcome == 'REJECTED'}</conditionExpression>
     </sequenceFlow>
-
-    <serviceTask id="revalidateManifest" name="Revalidate manifest with OPA" flowable:delegateExpression="${revalidateManifestDelegate}"/>
-    <sequenceFlow id="toRevalidation" sourceRef="revalidateManifest" targetRef="revalidation"/>
-
-    <exclusiveGateway id="revalidation" name="Policy result" default="shadowOnly"/>
-    <sequenceFlow id="allowed" name="ALLOW" sourceRef="revalidation" targetRef="submitManifest">
-      <conditionExpression xsi:type="tFormalExpression">${revalidationResult == 'ALLOW'}</conditionExpression>
-    </sequenceFlow>
-    <sequenceFlow id="denied" name="DENY" sourceRef="revalidation" targetRef="rejectAfterDeny">
-      <conditionExpression xsi:type="tFormalExpression">${revalidationResult == 'DENY'}</conditionExpression>
-    </sequenceFlow>
-    <!-- Shadow mode (legacy authoritative): nothing is released or published by this process. -->
-    <sequenceFlow id="shadowOnly" name="shadow" sourceRef="revalidation" targetRef="end"/>
-
-    <serviceTask id="submitManifest" name="Publish SUBMIT_MANIFEST" flowable:delegateExpression="${submitManifestDelegate}"/>
-    <sequenceFlow id="submitted" sourceRef="submitManifest" targetRef="end"/>
-
-    <serviceTask id="rejectAfterDeny" name="Mark request denied" flowable:delegateExpression="${rejectApprovalDelegate}"/>
-    <sequenceFlow id="deniedDone" sourceRef="rejectAfterDeny" targetRef="end"/>
-
+    <serviceTask id="recordApproval" name="Store evidence, schedule re-evaluation" flowable:delegateExpression="${approvalApprovedDelegate}"/>
+    <sequenceFlow id="approvalRecorded" sourceRef="recordApproval" targetRef="end"/>
     <serviceTask id="rejectAfterVerdict" name="Mark request rejected" flowable:delegateExpression="${rejectApprovalDelegate}"/>
     <sequenceFlow id="rejectedDone" sourceRef="rejectAfterVerdict" targetRef="end"/>
-
     <serviceTask id="expire" name="Expire approval" flowable:delegateExpression="${expireApprovalDelegate}"/>
     <sequenceFlow id="expired" sourceRef="expire" targetRef="end"/>
 

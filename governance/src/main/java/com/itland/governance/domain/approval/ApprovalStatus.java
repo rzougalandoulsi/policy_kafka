@@ -1,3 +1,4 @@
 package com.itland.governance.domain.approval;
 
-public enum ApprovalStatus { PENDING, APPROVED, REJECTED, EXPIRED, CANCELLED }
+/** Projection of an approval case. SUPERSEDED: the target it was opened for was replaced before anyone decided. */
+public enum ApprovalStatus { PENDING, APPROVED, REJECTED, EXPIRED, CANCELLED, SUPERSEDED }

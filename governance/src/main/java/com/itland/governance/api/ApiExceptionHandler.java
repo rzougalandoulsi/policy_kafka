@@ -1,6 +1,6 @@
 package com.itland.governance.api;
 
-import com.itland.governance.application.approvals.ApprovalService;
+import com.itland.governance.application.approvals.ApprovalExceptions;
 import com.itland.governance.application.policy.NotFoundException;
 import com.itland.governance.application.submission.SubmissionExceptions;
 import com.itland.governance.infrastructure.opa.OpaException;
@@ -66,9 +66,9 @@ public class ApiExceptionHandler {
     return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiError.of(e.code(), e.getMessage()));
   }
 
-  @ExceptionHandler(ApprovalService.ApprovalRuleException.class)
-  public ResponseEntity<ApiError> approvalRule(ApprovalService.ApprovalRuleException e) {
-    return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiError.of("APPROVAL_RULE", e.getMessage()));
+  @ExceptionHandler(ApprovalExceptions.ApprovalRuleException.class)
+  public ResponseEntity<ApiError> approvalRule(ApprovalExceptions.ApprovalRuleException e) {
+    return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiError.of(e.code(), e.getMessage()));
   }
 
   @ExceptionHandler(SubmissionExceptions.EvaluationUnavailableException.class)

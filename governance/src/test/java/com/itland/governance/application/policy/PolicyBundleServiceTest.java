@@ -30,7 +30,7 @@ class PolicyBundleServiceTest {
       mock(TransactionTemplate.class), new GovernanceProperties(null,
           new GovernanceProperties.Opa("http://opa", "/v1/data/governance/core/evaluation", "/v1/data/governance/core/policy_catalog", "/v1/data/governance/core/ready",
             List.of("core", "manifests", "naming", "quotas", "resources", "changes"), Duration.ofSeconds(1), Duration.ofSeconds(1), 0, Duration.ofMillis(1), true, "t", "3", List.of("3"), "local", null),
-          null, new GovernanceProperties.Workflow(Duration.ofMinutes(15), Duration.ofHours(72), 3, Duration.ofSeconds(30), 3, GovernanceProperties.Workflow.Engine.FLOWABLE),
+          null, new GovernanceProperties.Workflow(Duration.ofMinutes(15), Duration.ofHours(72), 3, Duration.ofSeconds(30), 3, Duration.ofHours(24)),
           new GovernanceProperties.Outbox(Duration.ofMillis(500), 100, 10, Duration.ofSeconds(2)), new GovernanceProperties.Inbox(200),
           new GovernanceProperties.Usage(true)), new LocalPolicyReleaseSource(repository));
 

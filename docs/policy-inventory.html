@@ -1281,6 +1281,10 @@
    "tests": [
     {
      "file": "tests/changes_test.rego",
+     "test": "test_approval_defaults_apply_to_every_policy_and_one_policy_can_override_them"
+    },
+    {
+     "file": "tests/changes_test.rego",
      "test": "test_matching_evidence_satisfies_the_requirement"
     },
     {
@@ -1516,7 +1520,7 @@
   "fixtures": 10,
   "hardDenies": 2,
   "policies": 21,
-  "tests": 87,
+  "tests": 88,
   "withoutLocation": []
  },
  "testFiles": [
@@ -1529,6 +1533,7 @@
     "test_removals_restricted_by_environment",
     "test_production_topic_deletion_requires_approval",
     "test_requirement_settings_come_from_parameters",
+    "test_approval_defaults_apply_to_every_policy_and_one_policy_can_override_them",
     "test_high_impact_plan_requires_approval",
     "test_sensitive_role_requires_approval_bound_to_the_manifest",
     "test_denial_wins_over_approval",

@@ -3,7 +3,8 @@ package com.itland.governance.support;
 import com.itland.governance.application.approvals.workflow.ApprovalWorkflowService;
 import com.itland.governance.application.evaluation.PolicyEvaluationService;
 import com.itland.governance.configuration.Blocking;
-import com.itland.governance.domain.approval.ApprovalRequest;
+import com.itland.governance.domain.approval.ApprovalCase;
+import com.itland.governance.domain.decision.EvaluationEvidence;
 import com.itland.governance.domain.decision.ApprovalRequirement;
 import com.itland.governance.domain.decision.DecisionType;
 import com.itland.governance.domain.decision.GovernanceDecision;
@@ -50,7 +51,8 @@ public final class WorkflowFixtures {
       "governance.outbox.poll-interval=1h",
       "governance.opa.max-retries=0",
       "governance.opa.revision-check-interval=1h",
-      "governance.workflow.approval-expiry-interval=1h",
+      "governance.work.retry-backoff=1s",
+      "governance.work.max-attempts=4",
       "flowable.process.async.executor.default-timer-job-acquire-wait-time=1s",
       "flowable.process.async.executor.default-async-job-acquire-wait-time=1s",
       "logging.structured.format.console=",
@@ -79,6 +81,36 @@ public final class WorkflowFixtures {
     this.clock = clock;
   }
 
+  /** One approval requirement as the policies return it; tests add more or change the quorum before opening a case. */
+  public record Requirement(String id, List<String> groups, int quorum, boolean requesterMayApprove) {}
+
+  private volatile List<Requirement> requirements = List.of(new Requirement("PROD_TOPIC_DELETE", List.of("governance-approver"), 1, false));
+  private volatile int expiresAfterSeconds = 72 * 3600;
+
+  public void requirements(Requirement... required) {
+    this.requirements = List.of(required);
+  }
+
+  public void resetRequirements() {
+    this.requirements = List.of(new Requirement("PROD_TOPIC_DELETE", List.of("governance-approver"), 1, false));
+  }
+
+  private EvaluationEvidence evidence(ManifestRequest r, ProposedPlan plan) {
+    StringBuilder json = new StringBuilder("[");
+    for (Requirement q : requirements) {
+      if (json.length() > 1) json.append(',');
+      json.append("{\"requirementId\":\"").append(q.id()).append("\",\"requirementVersion\":1,\"eligibleGroups\":[")
+          .append(String.join(",", q.groups().stream().map(g -> "\"" + g + "\"").toList())).append("],\"quorum\":").append(q.quorum())
+          .append(",\"requesterMayApprove\":").append(q.requesterMayApprove()).append(",\"expiresAfterSeconds\":").append(expiresAfterSeconds)
+          .append(",\"target\":{\"kind\":\"").append(plan == null ? "MANIFEST" : "PLAN").append("\",\"manifestDigest\":\"").append(r.manifestDigest())
+          .append("\",\"planDigest\":").append(plan == null ? "null" : "\"" + plan.planDigest() + "\"")
+          .append("},\"findingKeys\":[],\"message\":\"approval required (test)\"}");
+    }
+    String requirementsJson = json.append(']').toString();
+    return new EvaluationEvidence(clock.instant(), EvaluationEvidence.COMPLETED, null, null, null, null, null, null, Map.of(), Map.of(), null, null,
+        Map.of("policyConfiguration", 1), List.of(), List.of(), requirementsJson, com.itland.platform.contracts.Digests.sha256(requirementsJson), List.of());
+  }
+
   public static Manifest manifest(String repository) {
     return new Manifest(TEAM, repository, ENVIRONMENT, new Manifest.Resources(
         List.of(new Manifest.TopicResource(TEAM + ".orders", 6, null, Map.of())), List.of(), List.of()));
@@ -105,7 +137,8 @@ public final class WorkflowFixtures {
     return new GovernanceDecision("dec-" + UUID.randomUUID(), r.id(), plan == null ? null : plan.planId(), stage, type, "rel-test", Map.of("core", "rel-test"),
         1, stage == GovernanceStage.REQUEST ? r.manifestDigest() : plan.planDigest(), List.of(), violations,
         type == DecisionType.REQUIRE_APPROVAL ? List.of(new ApprovalRequirement("PROD_TOPIC_DELETE", "approval required (test)", "topic", TEAM + ".orders", "enforce")) : List.of(),
-        List.of(), type == DecisionType.ERROR ? "opa unavailable (test)" : null, 3L, clock.instant());
+        List.of(), type == DecisionType.ERROR ? "opa unavailable (test)" : null, 3L, clock.instant(),
+        type == DecisionType.REQUIRE_APPROVAL ? evidence(r, plan) : null);
   }
 
   public ProposedPlan plan(ManifestRequest r, long stateVersion) {
@@ -115,17 +148,17 @@ public final class WorkflowFixtures {
   }
 
   /** Stage 1: request PENDING_APPROVAL_STAGE1 with its REQUIRE_APPROVAL decision, then the workflow opened. */
-  public ApprovalRequest openStage1(String repository) {
+  public ApprovalCase openStage1(String repository) {
     return blocking.transactional(() -> {
       ManifestRequest r = newRequest(repository);
       GovernanceDecision d = decision(r, GovernanceStage.REQUEST, DecisionType.REQUIRE_APPROVAL, null, List.of());
       decisions.insert(d);
       r = transition(r, RequestStatus.PENDING_APPROVAL_STAGE1, null, null, null);
-      return workflow.open(r, d, GovernanceStage.REQUEST, d.enforcedApprovals(), r.manifestDigest(), null, null);
+      return workflow.open(r, d, GovernanceStage.REQUEST, null);
     });
   }
 
-  public record Stage2(ApprovalRequest approval, ManifestRequest request, ProposedPlan plan) {}
+  public record Stage2(ApprovalCase approval, ManifestRequest request, ProposedPlan plan, GovernanceDecision trigger) {}
 
   /** Stage 2: request PENDING_APPROVAL_STAGE2 with the stored plan and its REQUIRE_APPROVAL decision, workflow opened. */
   public Stage2 openStage2(String repository, long stateVersion) {
@@ -138,8 +171,8 @@ public final class WorkflowFixtures {
       GovernanceDecision d = decision(r, GovernanceStage.ACTION_PLAN, DecisionType.REQUIRE_APPROVAL, plan, List.of());
       decisions.insert(d);
       r = transition(r, RequestStatus.PENDING_APPROVAL_STAGE2, null, null, null);
-      ApprovalRequest a = workflow.open(r, d, GovernanceStage.ACTION_PLAN, d.enforcedApprovals(), plan.planDigest(), plan.planId(), plan.planDigest());
-      return new Stage2(a, r, plan);
+      ApprovalCase a = workflow.open(r, d, GovernanceStage.ACTION_PLAN, plan);
+      return new Stage2(a, r, plan, d);
     });
   }
 

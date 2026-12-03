@@ -109,6 +109,10 @@ bundle revisions, the ones of the active release. Anything else is recorded as `
   `MINIMUM_BOUND` the mirror, `PERMISSION_SUBSET` no element outside the confirmed and tolerated sets.
 - While the manifest is admitted there is no incarnation and no before/after. A denial that an active exemption names is
   then deferred to the plan stage (`deferredChecks`) instead of refusing a possibly grandfathered resource.
+- Who may approve, how many and for how long is a policy parameter: `approvals.requirements[policyId]` over
+  `approvals.defaults` (`eligibleGroups`, `quorum`, `requesterMayApprove`, `expiresAfterSeconds`), with conservative
+  values when neither says. Governance fills `approvals.defaults` from its approval configuration when the policy
+  configuration does not set it.
 - An ordinary exception never lifts an approval requirement. A requirement is satisfied only by evidence for the same
   requirement, version and exact target, with a quorum of distinct eligible approvers, the requester excluded unless
   the requirement says otherwise.

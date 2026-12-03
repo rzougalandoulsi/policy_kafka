@@ -84,15 +84,8 @@ public record GovernanceProperties(
       @DefaultValue("30s") Duration evaluationRetryBackoff,
       /** Plan attempts per request: a plan the Orchestrator reports stale is replaced by a new one until this many were tried. */
       @DefaultValue("3") int maxPlanAttempts,
-      /**
-       * Which implementation owns new approvals (ADR 0011). {@code flowable}: the embedded engine (human tasks,
-       * deadlines, quorum, cancellation, history). {@code shadow}: the legacy code stays authoritative and every approval
-       * is mirrored into a process instance whose outcome is compared and recorded, never released. {@code legacy}: no
-       * process instance is started. Approvals already open keep the implementation they were opened with.
-       */
-      @DefaultValue("flowable") Engine engine) {
-
-    public enum Engine { LEGACY, SHADOW, FLOWABLE }
+      /** How long the evidence of an approved case may still satisfy a requirement at a later evaluation. */
+      @DefaultValue("PT24H") Duration approvalEvidenceTtl) {
   }
 
   public record Outbox(

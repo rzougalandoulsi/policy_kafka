@@ -1,29 +1,29 @@
 package com.itland.governance.application.approvals.workflow;
 
-import com.itland.governance.application.approvals.ApprovalService;
-import com.itland.governance.application.approvals.ApprovalService.ApprovalRuleException;
-import com.itland.governance.application.approvals.ApprovalService.Detail;
+import tools.jackson.core.type.TypeReference;
+import com.itland.governance.application.approvals.ApprovalEvidenceService;
+import com.itland.governance.application.approvals.ApprovalExceptions.ApprovalRuleException;
 import com.itland.governance.application.audit.AuditService;
 import com.itland.governance.application.policy.NotFoundException;
 import com.itland.governance.configuration.Blocking;
-import com.itland.governance.configuration.GovernanceProperties;
-import com.itland.governance.configuration.GovernanceProperties.Workflow.Engine;
-import com.itland.governance.domain.approval.ApprovalDecision;
-import com.itland.governance.domain.approval.ApprovalEngine;
-import com.itland.governance.domain.approval.ApprovalRequest;
-import com.itland.governance.domain.approval.ApprovalRules;
+import com.itland.governance.configuration.Json;
+import com.itland.governance.domain.approval.ApprovalAction;
+import com.itland.governance.domain.approval.ApprovalCase;
 import com.itland.governance.domain.approval.ApprovalStatus;
 import com.itland.governance.domain.approval.ApprovalVerdict;
-import com.itland.governance.domain.decision.ApprovalRequirement;
+import com.itland.governance.domain.approval.ApprovalVotes;
+import com.itland.governance.domain.decision.EvaluationEvidence;
 import com.itland.governance.domain.decision.GovernanceDecision;
 import com.itland.governance.domain.decision.GovernanceStage;
-import com.itland.governance.domain.policy.ApprovalConfiguration;
 import com.itland.governance.domain.request.ManifestRequest;
+import com.itland.governance.domain.request.ProposedPlan;
 import com.itland.governance.infrastructure.observability.Mdc;
 import com.itland.governance.infrastructure.persistence.ApprovalRepository;
 import com.itland.governance.infrastructure.persistence.ManifestRequestRepository;
+import com.itland.governance.infrastructure.security.AccessDeniedException;
 import com.itland.governance.infrastructure.security.CallerContext;
 import com.itland.governance.infrastructure.security.TeamAuthorization;
+import com.itland.platform.contracts.Digests;
 import org.flowable.common.engine.api.FlowableException;
 import org.flowable.engine.RuntimeService;
 import org.flowable.engine.TaskService;
@@ -37,168 +37,284 @@ import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
 
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Human approvals on the embedded Flowable engine (ADR 0011). Governance keeps {@code approval_request} as the public
- * record and correlation key (the approval id is the process business key); the engine owns the task lifecycle, the
- * deadline timer, the quorum loop, cancellation and history. Authorisation never comes from task assignment: every
- * verdict is checked against the authenticated principal, the approver roles and separation of duties under the
- * approval's row lock before the task is completed. Completion runs the release service tasks synchronously in the
- * same transaction, so the HTTP response carries the released request status and an OPA failure rolls everything
- * back. Rows opened by the legacy implementation ({@code engine = LEGACY}) keep resolving through it until drained.
+ * Human approvals on the embedded workflow engine (ADR 0011, ADR 0012). A case is opened for the requirements a final
+ * evaluation left outstanding, on the exact content it evaluated. The engine owns the task, the deadline timer and the
+ * cancellation; Governance checks every vote itself (eligible group, separation of duties, target, case state) under
+ * the case row lock, records it as evidence, and only then completes the task. Assignment in the engine is never an
+ * authorization.
+ *
+ * <p>A vote is recorded per requirement: one call votes on every requirement of the case the caller may decide, or on
+ * the one it names. The case is approved when each requirement has its quorum of distinct principals; one rejection
+ * ends it. Approval releases nothing here: see {@link ApprovalOutcomes#approved}.
  */
 @Service
 public class ApprovalWorkflowService {
 
   private static final Logger log = LoggerFactory.getLogger(ApprovalWorkflowService.class);
+  private static final TypeReference<List<ApprovalCase.Requirement>> REQUIREMENTS = new TypeReference<>() {};
+  private static final String IMPLICIT_KEY = "implicit:";
+
+  public record Detail(ApprovalCase approval, List<ApprovalAction> actions, ManifestRequest request) {}
+
+  /** One decision as the API received it. {@code requirementId} and {@code expectedTargetDigest} are optional. */
+  public record Decision(ApprovalVerdict verdict, String requirementId, String expectedTargetDigest, String comment, String idempotencyKey) {}
 
   private final ApprovalRepository approvals;
   private final ManifestRequestRepository requests;
-  private final ApprovalService legacy;
+  private final ApprovalOutcomes outcomes;
+  private final ApprovalEvidenceService evidence;
   private final TeamAuthorization authorization;
   private final AuditService audit;
   private final RuntimeService runtime;
   private final TaskService tasks;
-  private final Engine mode;
   private final Blocking blocking;
+  private final Json json;
   private final Clock clock;
 
-  public ApprovalWorkflowService(ApprovalRepository approvals, ManifestRequestRepository requests, ApprovalService legacy,
-                                 TeamAuthorization authorization, AuditService audit, RuntimeService runtime, TaskService tasks,
-                                 GovernanceProperties properties, Blocking blocking, Clock clock) {
+  public ApprovalWorkflowService(ApprovalRepository approvals, ManifestRequestRepository requests, ApprovalOutcomes outcomes,
+                                 ApprovalEvidenceService evidence, TeamAuthorization authorization, AuditService audit, RuntimeService runtime,
+                                 TaskService tasks, Blocking blocking, Json json, Clock clock) {
     this.approvals = approvals;
     this.requests = requests;
-    this.legacy = legacy;
+    this.outcomes = outcomes;
+    this.evidence = evidence;
     this.authorization = authorization;
     this.audit = audit;
     this.runtime = runtime;
     this.tasks = tasks;
-    this.mode = properties.workflow().engine();
     this.blocking = blocking;
+    this.json = json;
     this.clock = clock;
   }
 
-  public Engine mode() {
-    return mode;
-  }
+  // ---- opening ----
 
   /**
-   * Opens a PENDING approval and, unless the engine mode is {@code legacy}, starts the matching process instance in
-   * the caller's transaction. Idempotent per request and stage: a replayed trigger returns the open approval.
+   * Opens the next approval round for the requirements the decision left outstanding and starts its process, in the
+   * caller's transaction. Idempotent: a replayed trigger for the same target and requirements returns the open case.
+   * An open case on another target (a replaced plan) is superseded first.
    */
-  public ApprovalRequest open(ManifestRequest request, GovernanceDecision decision, GovernanceStage stage, List<ApprovalRequirement> requirements,
-                              String digest, String planId, String planDigest) {
-    Optional<ApprovalRequest> open = openApproval(request.id(), stage);
-    if (open.isPresent()) {
-      log.info("Approval {} already open for request {} stage {}; not opening a second one", open.get().id(), request.id(), stage);
-      return open.get();
+  public ApprovalCase open(ManifestRequest request, GovernanceDecision decision, GovernanceStage stage, ProposedPlan plan) {
+    EvaluationEvidence evaluated = decision.evidence();
+    List<ApprovalCase.Requirement> requirements = evaluated == null || evaluated.requirementsJson() == null
+        ? List.of() : json.read(evaluated.requirementsJson(), REQUIREMENTS);
+    if (requirements.isEmpty()) {
+      throw new IllegalStateException("Decision " + decision.id() + " requires approval but carries no approval requirement");
     }
-    ApprovalConfiguration config = approvals.findActiveConfiguration().orElseThrow(() -> new IllegalStateException("No ACTIVE approval configuration"));
+    String requirementsDigest = evaluated.requirementsDigest() != null ? evaluated.requirementsDigest() : Digests.sha256(evaluated.requirementsJson());
+    String targetDigest = stage == GovernanceStage.REQUEST ? request.manifestDigest() : plan.planDigest();
+
+    Optional<ApprovalCase> open = openCase(request.id(), stage);
+    if (open.isPresent()) {
+      ApprovalCase existing = open.get();
+      if (existing.targetDigest().equals(targetDigest) && existing.requirementsDigest().equals(requirementsDigest)) {
+        log.info("Approval {} already open for request {} stage {}; not opening a second one", existing.id(), request.id(), stage);
+        return existing;
+      }
+      cancelOne(existing, "Replaced by a new approval round", ApprovalStatus.SUPERSEDED);
+    }
     Instant now = clock.instant();
-    ApprovalEngine engine = mode == Engine.FLOWABLE ? ApprovalEngine.FLOWABLE : ApprovalEngine.LEGACY;
-    ApprovalRequest approval = new ApprovalRequest("apr-" + UUID.randomUUID(), request.id(), stage, decision.id(), planId, planDigest, digest,
-        ApprovalStatus.PENDING, request.principalId(), config.requiredApprovals(), config.approverRoles(), config.separationOfDuties(),
-        requirements, now.plus(Duration.ofHours(config.ttlHours())), 0, now, null, null, engine, null);
+    int shortest = requirements.stream().mapToInt(ApprovalCase.Requirement::expiresAfterSeconds).min().orElseThrow();
+    String id = "apr-" + UUID.randomUUID();
+    ApprovalCase approval = new ApprovalCase(id, request.id(), stage, plan == null ? null : plan.planId(), decision.id(),
+        approvals.nextRound(request.id(), stage), targetDigest, request.manifestDigest(), plan == null ? null : plan.planDigest(), requirements,
+        requirementsDigest, decision.policyRevision(), Digests.sha256(json.write(evaluated.configurationRevisions())), null, null, null, id,
+        ApprovalStatus.PENDING, request.principalId(), now.plusSeconds(Math.max(1, shortest)), now, null, null, null, null, 0);
     try {
       approvals.insert(approval);
     } catch (DuplicateKeyException race) {
-      return openApproval(request.id(), stage).orElseThrow(() -> race);
+      return openCase(request.id(), stage).orElseThrow(() -> race);
     }
-    Map<String, Object> details = new HashMap<>(Map.of("stage", stage.name(), "decisionId", decision.id(), "requiredApprovals", config.requiredApprovals(),
-        "expiresAt", approval.expiresAt().toString(), "engine", engine.name(), "approvalPolicyId", config.id()));
-    if (mode != Engine.LEGACY) {
-      ProcessInstance instance = runtime.createProcessInstanceBuilder()
-          .processDefinitionKey(ApprovalProcess.definitionKey(stage))
-          .businessKey(approval.id())
-          .name("Approval " + approval.id() + " of request " + request.id())
-          .variables(ApprovalProcess.startVariables(approval, request, decision, config.id(), engine == ApprovalEngine.FLOWABLE))
-          .start();
-      approvals.bindProcess(approval.id(), instance.getId());
-      approval = approvals.findById(approval.id()).orElseThrow();
-      details.put("processInstanceId", instance.getId());
-      log.info("Started {} process {} for approval {} (engine {})", ApprovalProcess.definitionKey(stage), instance.getId(), approval.id(), engine);
-    }
-    audit.record("system", "APPROVAL_OPENED", "approval_request", approval.id(), request.id(), details);
+    approval = start(approval, request);
+    Map<String, Object> details = new LinkedHashMap<>();
+    details.put("stage", approval.stageName());
+    details.put("round", approval.roundNumber());
+    details.put("decisionId", decision.id());
+    details.put("targetDigest", targetDigest);
+    details.put("requirements", requirements.stream().map(ApprovalCase.Requirement::requirementId).toList());
+    details.put("requirementsDigest", requirementsDigest);
+    details.put("deadlineAt", approval.deadlineAt().toString());
+    details.put("processInstanceId", approval.processInstanceId());
+    audit.record("system", "APPROVAL_OPENED", "approval_case", approval.id(), request.id(), details);
     return approval;
   }
 
-  private Optional<ApprovalRequest> openApproval(String requestId, GovernanceStage stage) {
-    return approvals.findPendingByRequest(requestId).stream().filter(a -> a.stage() == stage).findFirst();
-  }
-
-  public Mono<List<ApprovalRequest>> list(CallerContext caller, ApprovalStatus status, String teamId, int limit) {
-    return legacy.list(caller, status, teamId, limit);
-  }
-
-  public Mono<Detail> get(CallerContext caller, String approvalId) {
-    return legacy.get(caller, approvalId);
+  private ApprovalCase start(ApprovalCase approval, ManifestRequest request) {
+    ProcessInstance instance = runtime.createProcessInstanceBuilder()
+        .processDefinitionKey(ApprovalProcess.definitionKey(approval.stage()))
+        .businessKey(approval.businessKey())
+        .name("Approval " + approval.id() + " of request " + request.id())
+        .variables(ApprovalProcess.startVariables(approval, request))
+        .start();
+    approvals.bindProcess(approval.id(), instance.getId(), instance.getProcessDefinitionId(), instance.getProcessDefinitionVersion());
+    log.info("Started {} process {} for approval {} (round {})", ApprovalProcess.definitionKey(approval.stage()), instance.getId(), approval.id(),
+        approval.roundNumber());
+    return approvals.findById(approval.id()).orElseThrow();
   }
 
   /**
-   * Records a verdict (idempotent per approver) and lets the owning implementation resolve the approval: the legacy
-   * quorum for LEGACY rows (mirrored into the shadow process when one exists), the Flowable verdict task otherwise.
+   * Pending cases without a process instance were opened by the implementation that preceded the workflow engine.
+   * Each one gets a process (and with it a deadline timer) so that nothing stays outside the engine.
    */
-  public Mono<Detail> decide(CallerContext approver, String approvalId, ApprovalVerdict verdict, String comment) {
-    authorization.requireApprover(approver);
-    return blocking.inTransaction(() -> decideNow(approver, approvalId, verdict, comment));
+  public int adoptCasesWithoutProcess() {
+    int adopted = 0;
+    for (ApprovalCase orphan : blocking.transactional(() -> approvals.findPendingWithoutProcess(200))) {
+      Boolean started = blocking.transactional(() -> {
+        ApprovalCase locked = approvals.lockById(orphan.id()).orElseThrow();
+        if (locked.status() != ApprovalStatus.PENDING || locked.processInstanceId() != null) return false;
+        ManifestRequest request = requests.findById(locked.requestId()).orElseThrow();
+        ApprovalCase bound = start(locked, request);
+        audit.record("system", "APPROVAL_ADOPTED", "approval_case", bound.id(), request.id(), Map.of("processInstanceId", bound.processInstanceId()));
+        return true;
+      });
+      if (Boolean.TRUE.equals(started)) adopted++;
+    }
+    return adopted;
   }
 
-  Detail decideNow(CallerContext approver, String approvalId, ApprovalVerdict verdict, String comment) {
-    ApprovalRequest approval = approvals.lockById(approvalId).orElseThrow(() -> new NotFoundException("Approval " + approvalId + " not found"));
+  private Optional<ApprovalCase> openCase(String requestId, GovernanceStage stage) {
+    return approvals.findPendingByRequest(requestId).stream().filter(a -> a.stage() == stage).findFirst();
+  }
+
+  // ---- reading ----
+
+  public Mono<List<ApprovalCase>> list(CallerContext caller, ApprovalStatus status, String teamId, int limit) {
+    return blocking.call(() -> {
+      boolean privileged = authorization.isApprover(caller) || authorization.isAuditor(caller);
+      if (!privileged && (teamId == null || !caller.memberOf(teamId))) {
+        throw new AccessDeniedException("Specify one of your teams with ?teamId= to list its approvals");
+      }
+      return approvals.list(status, teamId, Math.min(Math.max(limit, 1), 500));
+    });
+  }
+
+  public Mono<Detail> get(CallerContext caller, String approvalId) {
+    return blocking.call(() -> {
+      ApprovalCase approval = approvals.findById(approvalId).orElseThrow(() -> new NotFoundException("Approval " + approvalId + " not found"));
+      ManifestRequest request = requests.findById(approval.requestId()).orElseThrow();
+      // Whoever may vote on a requirement of the case may read what they are asked to approve.
+      boolean mayDecide = approval.requirements().stream().anyMatch(r -> !ApprovalVotes.matchingGroups(r, caller.roles()).isEmpty());
+      if (!mayDecide) authorization.requireView(caller, request.principalId(), request.teamId());
+      return new Detail(approval, approvals.actions(approvalId), request);
+    });
+  }
+
+  // ---- deciding ----
+
+  public Mono<Detail> decide(CallerContext approver, String approvalId, Decision decision) {
+    return blocking.inTransaction(() -> decideNow(approver, approvalId, decision));
+  }
+
+  Detail decideNow(CallerContext approver, String approvalId, Decision decision) {
+    ApprovalCase approval = approvals.lockById(approvalId).orElseThrow(() -> new NotFoundException("Approval " + approvalId + " not found"));
     ManifestRequest request = requests.findById(approval.requestId()).orElseThrow();
     try (Mdc ignored = Mdc.of(request.id(), approval.planId(), approvalId, approval.processInstanceId())) {
       Instant now = clock.instant();
-      List<ApprovalDecision> existing = approvals.decisions(approvalId);
-      Optional<ApprovalDecision> mine = existing.stream().filter(d -> d.approverId().equals(approver.principalId())).findFirst();
-      if (mine.isPresent()) {
-        if (mine.get().verdict() != verdict) {
-          throw new ApprovalRuleException("You already recorded " + mine.get().verdict() + " on this approval");
-        }
-        return new Detail(approval, existing, request); // idempotent replay
-      }
-      ApprovalRules.eligibility(approval, approver, existing, now).ifPresent(reason -> { throw new ApprovalRuleException(reason); });
+      ApprovalVerdict verdict = decision.verdict();
+      List<ApprovalAction> existing = approvals.actions(approvalId);
+      List<ApprovalAction> mine = existing.stream().filter(a -> a.subject().equals(approver.principalId())).toList();
 
-      ApprovalDecision decision = new ApprovalDecision("apd-" + UUID.randomUUID(), approvalId, approver.principalId(), verdict, comment, now);
-      approvals.insertDecision(decision);
-      List<ApprovalDecision> all = approvals.decisions(approvalId);
-      audit.record(approver.principalId(), "APPROVAL_DECISION", "approval_request", approvalId, request.id(),
-          Map.of("verdict", verdict.name(), "comment", comment == null ? "" : comment, "engine", approval.engine().name()));
-      int approvedCount = (int) all.stream().filter(d -> d.verdict() == ApprovalVerdict.APPROVE).map(ApprovalDecision::approverId).distinct().count();
-
-      if (approval.engine() == ApprovalEngine.LEGACY) {
-        Detail detail = legacy.resolve(approval, request, all, approver, verdict, comment);
-        if (approval.processInstanceId() != null) {
-          completeVerdictTask(approval, verdict, approver.principalId(), comment, approvedCount); // shadow mirror, never releases
-        }
-        return detail;
+      // Who is asking comes first: someone who holds none of the case's approver groups learns nothing about its state.
+      List<ApprovalCase.Requirement> scope = decision.requirementId() == null ? approval.requirements()
+          : approval.requirements().stream().filter(r -> r.requirementId().equals(decision.requirementId())).toList();
+      if (scope.isEmpty()) {
+        throw new ApprovalRuleException("UNKNOWN_REQUIREMENT", "Approval " + approvalId + " has no requirement " + decision.requirementId());
       }
-      completeVerdictTask(approval, verdict, approver.principalId(), comment, approvedCount);
+      List<ApprovalCase.Requirement> inGroup = scope.stream().filter(r -> !ApprovalVotes.matchingGroups(r, approver.roles()).isEmpty()).toList();
+      if (inGroup.isEmpty()) {
+        throw new AccessDeniedException("None of your groups may decide on this approval");
+      }
+
+      // A retry of a decision already recorded: answered from what is stored, whatever the case became since.
+      boolean explicitKey = decision.idempotencyKey() != null && !decision.idempotencyKey().isBlank();
+      String key = explicitKey ? decision.idempotencyKey() : IMPLICIT_KEY + verdict.name();
+      String payloadDigest = payloadDigest(decision);
+      List<ApprovalAction> sameKey = mine.stream().filter(a -> a.idempotencyKey().equals(key)).toList();
+      if (!sameKey.isEmpty()) {
+        if (explicitKey && sameKey.stream().anyMatch(a -> !a.payloadDigest().equals(payloadDigest))) {
+          throw new ApprovalRuleException("IDEMPOTENCY_CONFLICT", "Idempotency key " + key + " was already used on this approval with another decision");
+        }
+        return new Detail(approval, existing, request);
+      }
+      Optional<ApprovalAction> opposite = mine.stream().filter(a -> a.action() != verdict).findFirst();
+      if (opposite.isPresent()) {
+        throw new ApprovalRuleException("You already recorded " + opposite.get().action() + " on this approval");
+      }
+      if (approval.status() != ApprovalStatus.PENDING) {
+        if (!mine.isEmpty()) return new Detail(approval, existing, request); // the same verdict again, after the case was resolved
+        throw new ApprovalRuleException("Approval is " + approval.status());
+      }
+      if (!approval.deadlineAt().isAfter(now)) {
+        throw new ApprovalRuleException("Approval expired at " + approval.deadlineAt());
+      }
+      if (decision.expectedTargetDigest() != null && !decision.expectedTargetDigest().equals(approval.targetDigest())) {
+        throw new ApprovalRuleException("TARGET_MISMATCH", "Approval " + approvalId + " is bound to " + approval.targetDigest()
+            + ", not to " + decision.expectedTargetDigest());
+      }
+      List<ApprovalCase.Requirement> votable = inGroup.stream().filter(r -> ApprovalVotes.mayVote(r, approver.principalId(), approval.requesterId())).toList();
+      if (votable.isEmpty()) {
+        throw new ApprovalRuleException("Separation of duties: the requester cannot approve their own request");
+      }
+      List<ApprovalCase.Requirement> fresh = votable.stream()
+          .filter(r -> mine.stream().noneMatch(a -> a.requirementId().equals(r.requirementId()))).toList();
+      if (fresh.isEmpty()) {
+        return new Detail(approval, existing, request); // every requirement this principal may decide already has its vote
+      }
+
+      Task task = tasks.createTaskQuery().processInstanceBusinessKey(approval.businessKey()).taskDefinitionKey(ApprovalProcess.VERDICT_TASK).singleResult();
+      if (task == null) {
+        throw new IllegalStateException("Approval " + approval.id() + " has no open verdict task in process " + approval.processInstanceId()
+            + "; an operator must inspect the workflow (dead-letter jobs) before it can be decided");
+      }
+      String comment = decision.comment();
+      Map<String, Object> actor = new LinkedHashMap<>();
+      actor.put("issuer", evidence.issuer());
+      actor.put("subject", approver.principalId());
+      String actorKey = evidence.issuer() + "|" + approver.principalId();
+      for (ApprovalCase.Requirement requirement : fresh) {
+        Map<String, Object> why = new LinkedHashMap<>();
+        why.put("groups", ApprovalVotes.matchingGroups(requirement, approver.roles()));
+        why.put("requesterMayApprove", requirement.requesterMayApprove());
+        why.put("isRequester", approver.principalId().equals(approval.requesterId()));
+        why.put("checkedAt", now.toString());
+        approvals.insertAction(new ApprovalAction("apa-" + UUID.randomUUID(), approvalId, requirement.requirementId(), task.getId(), actor, actorKey,
+            verdict, comment, key, payloadDigest, why, now));
+      }
+      List<ApprovalAction> all = approvals.actions(approvalId);
+      boolean satisfied = verdict == ApprovalVerdict.APPROVE && ApprovalVotes.allSatisfied(approval, all);
+      audit.record(approver.principalId(), "APPROVAL_DECISION", "approval_case", approvalId, request.id(),
+          Map.of("verdict", verdict.name(), "comment", comment == null ? "" : comment,
+              "requirements", fresh.stream().map(ApprovalCase.Requirement::requirementId).toList(), "requirementsSatisfied", satisfied));
+
+      complete(task, ApprovalProcess.verdictVariables(verdict.name(), approver.principalId(), comment, satisfied));
       return new Detail(approvals.findById(approvalId).orElseThrow(), all, requests.findById(request.id()).orElseThrow());
     }
   }
 
-  private void completeVerdictTask(ApprovalRequest approval, ApprovalVerdict verdict, String approverId, String comment, int approvedCount) {
-    Task task = tasks.createTaskQuery().processInstanceBusinessKey(approval.id()).taskDefinitionKey(ApprovalProcess.VERDICT_TASK).singleResult();
-    if (task == null) {
-      throw new IllegalStateException("Approval " + approval.id() + " has no open verdict task in process " + approval.processInstanceId()
-          + "; an operator must inspect the workflow (dead-letter jobs) before it can be decided");
-    }
-    Map<String, Object> variables = new HashMap<>();
-    variables.put(ApprovalProcess.VERDICT, verdict.name());
-    variables.put(ApprovalProcess.APPROVER_ID, approverId);
-    variables.put(ApprovalProcess.APPROVED_COUNT, approvedCount);
-    variables.put(ApprovalProcess.DECISION_COMMENT, comment == null ? "" : comment);
+  private String payloadDigest(Decision decision) {
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("action", decision.verdict().name());
+    payload.put("requirementId", decision.requirementId());
+    payload.put("expectedTargetDigest", decision.expectedTargetDigest());
+    payload.put("comment", decision.comment());
+    return Digests.sha256(json.write(payload));
+  }
+
+  private void complete(Task task, Map<String, Object> variables) {
     try {
-      tasks.complete(task.getId(), variables);
+      tasks.complete(task.getId(), new HashMap<>(variables));
     } catch (FlowableException e) {
-      // Delegates rethrow their own exceptions unchanged; anything the engine wraps is surfaced once, with its cause.
+      // Handlers rethrow their own exceptions unchanged; anything the engine wraps is surfaced once, with its cause.
       for (Throwable t = e.getCause(); t != null; t = t.getCause()) {
         if (t instanceof ApprovalRuleException rule) throw rule;
         if (t instanceof IllegalStateException state) throw state;
@@ -207,29 +323,39 @@ public class ApprovalWorkflowService {
     }
   }
 
-  /**
-   * The request ended by other means: every open approval of the request is cancelled. Flowable approvals receive the
-   * {@code approvalCancelled} message (the cancel service task resolves the row); legacy rows are resolved directly. A
-   * row whose process is no longer waiting (for example a dead-lettered job) is resolved here so nothing is abandoned.
-   */
+  // ---- cancelling ----
+
+  /** The request ended by other means: every open case of the request is cancelled. Caller's transaction. */
   public void cancel(String requestId, String reason) {
-    for (ApprovalRequest a : approvals.findPendingByRequest(requestId)) {
-      if (a.engine() == ApprovalEngine.LEGACY) {
-        legacy.cancelOne(a, reason); // authoritative first, so a shadow process compares against the final status
-      }
-      if (a.processInstanceId() != null) {
-        Execution waiting = runtime.createExecutionQuery().processInstanceId(a.processInstanceId())
-            .messageEventSubscriptionName(ApprovalProcess.CANCEL_MESSAGE).singleResult();
-        if (waiting != null) {
-          runtime.messageEventReceived(ApprovalProcess.CANCEL_MESSAGE, waiting.getId(), Map.of(ApprovalProcess.CANCELLATION_REASON, reason));
-        } else {
-          log.warn("Process {} of approval {} is not waiting for cancellation; resolving the approval directly", a.processInstanceId(), a.id());
-        }
-      }
-      ApprovalRequest fresh = approvals.findById(a.id()).orElseThrow();
-      if (fresh.status() == ApprovalStatus.PENDING) {
-        legacy.cancelOne(fresh, reason);
+    for (ApprovalCase a : approvals.findPendingByRequest(requestId)) cancelOne(a, reason, ApprovalStatus.CANCELLED);
+  }
+
+  /** The target of the open cases was replaced (a new plan attempt): they can no longer be decided. Caller's transaction. */
+  public void supersede(String requestId, String reason) {
+    for (ApprovalCase a : approvals.findPendingByRequest(requestId)) cancelOne(a, reason, ApprovalStatus.SUPERSEDED);
+  }
+
+  /**
+   * The process receives the cancellation message and its cancel task resolves the case. A case whose process is not
+   * waiting (never started, or stuck on a dead-lettered job) is resolved directly so nothing is abandoned.
+   */
+  private void cancelOne(ApprovalCase a, String reason, ApprovalStatus status) {
+    if (a.processInstanceId() != null) {
+      Execution waiting = runtime.createExecutionQuery().processInstanceId(a.processInstanceId())
+          .messageEventSubscriptionName(ApprovalProcess.CANCEL_MESSAGE).singleResult();
+      if (waiting != null) {
+        Map<String, Object> variables = new HashMap<>();
+        variables.put(ApprovalProcess.CANCELLATION_REASON, reason);
+        variables.put(ApprovalProcess.CANCELLATION_STATUS, status.name());
+        runtime.messageEventReceived(ApprovalProcess.CANCEL_MESSAGE, waiting.getId(), variables);
+      } else {
+        log.warn("Process {} of approval {} is not waiting for cancellation; resolving the approval directly", a.processInstanceId(), a.id());
       }
     }
+    outcomes.cancelled(a.id(), reason, status); // no-op when the process already resolved it
+  }
+
+  public List<ApprovalAction> actions(String approvalId) {
+    return new ArrayList<>(approvals.actions(approvalId));
   }
 }

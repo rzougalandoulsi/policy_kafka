@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Stage 2 approval (ADR 0011): OPA returned REQUIRE_APPROVAL for the plan the Orchestrator proposed. The plan reference
-  (planId, planDigest, decisionId) is bound first and checked again at release; the shared sub-process collects the
-  verdicts under the same timer and cancellation boundaries as stage 1. On APPROVED the plan is revalidated (still the
-  request's plan, still fresh against the latest confirmed state version, team quota lock, OPA re-evaluation) and the
-  gateway branches on that result: AUTHORIZE_PLAN, or REJECT_PLAN with POLICY_DENIED or STALE_PLAN. A human REJECT,
-  the deadline and a cancellation all end with REJECT_PLAN through the transactional outbox, as before the migration.
+  Stage 2 approval (ADR 0011, ADR 0012): the final evaluation of the plan the Orchestrator proposed left approval
+  requirements outstanding. The plan reference (planId, planDigest) is bound first; the shared sub-process collects the
+  votes under the same timer and cancellation boundaries as stage 1. The process records the human outcome and stops
+  there: on APPROVED Governance stores the approval evidence and schedules the re-evaluation of the same stored plan as
+  durable work, and that work authorizes the plan, rejects it, asks for a new plan when it went stale, or opens another
+  round. A REJECT and the deadline end with REJECT_PLAN through the transactional outbox.
 -->
 <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
              xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
@@ -15,7 +15,7 @@
   <message id="approvalCancelled" name="approvalCancelled"/>
 
   <process id="governance-action-plan-approval" name="Action plan approval (stage 2)" isExecutable="true">
-    <documentation>v1: bind plan, decide, revalidate, AUTHORIZE_PLAN or REJECT_PLAN; timer and cancellation boundaries.</documentation>
+    <documentation>v2: bind plan, decide, record the outcome; the re-evaluation and the release are durable work; timer and cancellation boundaries.</documentation>
 
     <startEvent id="start"/>
     <sequenceFlow id="toBindPlan" sourceRef="start" targetRef="bindPlan"/>
@@ -34,6 +34,7 @@
         <flowable:in source="requesterId" target="requesterId"/>
         <flowable:in source="separationOfDuties" target="separationOfDuties"/>
         <flowable:in source="approvedCount" target="approvedCount"/>
+        <flowable:in source="requirementsSatisfied" target="requirementsSatisfied"/>
         <flowable:out source="approvalOutcome" target="approvalOutcome"/>
         <flowable:out source="verdict" target="verdict"/>
         <flowable:out source="approverId" target="approverId"/>
@@ -55,41 +56,16 @@
 
     <sequenceFlow id="toOutcome" sourceRef="decide" targetRef="outcome"/>
     <exclusiveGateway id="outcome" name="Human outcome"/>
-    <sequenceFlow id="approved" name="APPROVED" sourceRef="outcome" targetRef="revalidatePlan">
+    <sequenceFlow id="approved" name="APPROVED" sourceRef="outcome" targetRef="recordApproval">
       <conditionExpression xsi:type="tFormalExpression">${approvalOutcome == 'APPROVED'}</conditionExpression>
     </sequenceFlow>
     <sequenceFlow id="rejected" name="REJECTED" sourceRef="outcome" targetRef="rejectAfterVerdict">
       <conditionExpression xsi:type="tFormalExpression">${approvalOutcome == 'REJECTED'}</conditionExpression>
     </sequenceFlow>
-
-    <serviceTask id="revalidatePlan" name="Revalidate plan with OPA" flowable:delegateExpression="${revalidatePlanDelegate}"/>
-    <sequenceFlow id="toRevalidation" sourceRef="revalidatePlan" targetRef="revalidation"/>
-
-    <exclusiveGateway id="revalidation" name="Policy result" default="shadowOnly"/>
-    <sequenceFlow id="allowed" name="ALLOW" sourceRef="revalidation" targetRef="authorizePlan">
-      <conditionExpression xsi:type="tFormalExpression">${revalidationResult == 'ALLOW'}</conditionExpression>
-    </sequenceFlow>
-    <sequenceFlow id="denied" name="DENY" sourceRef="revalidation" targetRef="rejectAfterDeny">
-      <conditionExpression xsi:type="tFormalExpression">${revalidationResult == 'DENY'}</conditionExpression>
-    </sequenceFlow>
-    <sequenceFlow id="stale" name="STALE" sourceRef="revalidation" targetRef="rejectStale">
-      <conditionExpression xsi:type="tFormalExpression">${revalidationResult == 'STALE'}</conditionExpression>
-    </sequenceFlow>
-    <!-- Shadow mode (legacy authoritative): nothing is released or published by this process. -->
-    <sequenceFlow id="shadowOnly" name="shadow" sourceRef="revalidation" targetRef="end"/>
-
-    <serviceTask id="authorizePlan" name="Publish AUTHORIZE_PLAN" flowable:delegateExpression="${authorizePlanDelegate}"/>
-    <sequenceFlow id="authorized" sourceRef="authorizePlan" targetRef="end"/>
-
-    <serviceTask id="rejectAfterDeny" name="Publish REJECT_PLAN (policy denied)" flowable:delegateExpression="${rejectApprovalDelegate}"/>
-    <sequenceFlow id="deniedDone" sourceRef="rejectAfterDeny" targetRef="end"/>
-
-    <serviceTask id="rejectStale" name="Publish REJECT_PLAN (stale plan)" flowable:delegateExpression="${rejectApprovalDelegate}"/>
-    <sequenceFlow id="staleDone" sourceRef="rejectStale" targetRef="end"/>
-
+    <serviceTask id="recordApproval" name="Store evidence, schedule re-evaluation" flowable:delegateExpression="${approvalApprovedDelegate}"/>
+    <sequenceFlow id="approvalRecorded" sourceRef="recordApproval" targetRef="end"/>
     <serviceTask id="rejectAfterVerdict" name="Publish REJECT_PLAN (rejected)" flowable:delegateExpression="${rejectApprovalDelegate}"/>
     <sequenceFlow id="rejectedDone" sourceRef="rejectAfterVerdict" targetRef="end"/>
-
     <serviceTask id="expire" name="Expire approval (REJECT_PLAN)" flowable:delegateExpression="${expireApprovalDelegate}"/>
     <sequenceFlow id="expired" sourceRef="expire" targetRef="end"/>
 

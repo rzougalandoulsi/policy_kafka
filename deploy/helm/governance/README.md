@@ -46,9 +46,10 @@ retires the old one when no release file references it (`docs/runbook.md`, "Sign
 
 ## Approval workflow engine (ADR 0011)
 Governance embeds the Flowable process engine for human approvals; it needs nothing from the chart beyond the
-database (the engine creates its `ACT_*` tables itself) and memory (`governance.resources`, 1Gi request). The engine
-mode is a Spring property rendered through `governance.config` (`governance.workflow.engine`: `flowable`, `shadow`
-or `legacy`); every environment file sets it explicitly so a rollout is a reviewed values change. The `openshift`
+database (the engine creates its `ACT_*` tables itself) and memory (`governance.resources`, 1Gi request). There is
+one implementation (the `governance.workflow.engine` switch of the rollout is gone; remove it from values files).
+Approval settings that are Spring properties, such as `governance.workflow.approval-evidence-ttl`, are rendered
+through `governance.config`. The `openshift`
 profile already configures job acquisition across replicas and graceful hand-back on shutdown.
 
 ## Operations

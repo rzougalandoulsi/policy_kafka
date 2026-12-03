@@ -59,14 +59,15 @@ public class PolicyEvaluationRepository {
         INSERT INTO policy_evaluation (id, request_id, plan_id, stage, attempt_number, state, outcome, policy_release_id, context_artifact_id,
           base_context_digest, final_input_artifact_id, configuration_revisions, exception_versions, detector_result_artifact_id,
           final_result_artifact_id, detector_bundle_revisions, final_bundle_revisions, detector_opa_decision_id, final_opa_decision_id,
-          approval_requirements, requirements_digest, evaluation_time, completed_at, error_code, error_detail)
+          approval_requirements, requirements_digest, approval_evidence_refs, evaluation_time, completed_at, error_code, error_detail)
         VALUES (:id, :request, :plan, :stage, :attempt, :state, :outcome, :release, :context, :digest, :finalInput, cast(:revisions as jsonb),
           cast(:grants as jsonb), :detection, :result, cast(:detectorRevisions as jsonb), cast(:finalRevisions as jsonb), :detectorDecision,
-          :finalDecision, cast(:requirements as jsonb), :requirementsDigest, :time, :completed, :errorCode, :errorDetail)
+          :finalDecision, cast(:requirements as jsonb), :requirementsDigest, cast(:evidenceRefs as jsonb), :time, :completed, :errorCode, :errorDetail)
         """)
         .param("id", d.id()).param("request", d.requestId()).param("plan", d.planId()).param("stage", stage).param("attempt", attempt)
         .param("state", e.state()).param("outcome", d.type().name()).param("release", d.policyRevision() == null ? "" : d.policyRevision())
         .param("context", context).param("digest", e.baseContextDigest()).param("finalInput", finalInput)
+        .param("evidenceRefs", json.write(e.approvalEvidenceRefs()))
         .param("revisions", json.write(e.configurationRevisions())).param("grants", json.write(e.grantVersions()))
         .param("detection", detection).param("result", result)
         .param("detectorRevisions", json.write(e.detectorRevisions())).param("finalRevisions", json.write(e.finalRevisions()))

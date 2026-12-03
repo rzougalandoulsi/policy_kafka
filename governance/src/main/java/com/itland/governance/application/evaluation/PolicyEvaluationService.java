@@ -1,5 +1,6 @@
 package com.itland.governance.application.evaluation;
 
+import com.itland.governance.application.approvals.ApprovalEvidenceService;
 import com.itland.governance.application.policy.PolicyConfigurationService;
 import com.itland.governance.application.teams.TeamConfigurationService;
 import com.itland.governance.application.teams.TeamGovernanceService;
@@ -13,6 +14,7 @@ import com.itland.governance.domain.decision.EvaluationEvidence;
 import com.itland.governance.domain.decision.GovernanceDecision;
 import com.itland.governance.domain.decision.GovernanceStage;
 import com.itland.governance.domain.decision.PolicyViolation;
+import com.itland.governance.domain.policy.ApprovalConfiguration;
 import com.itland.governance.domain.policy.PolicyRelease;
 import com.itland.governance.domain.policy.PolicySnapshot;
 import com.itland.governance.domain.request.ManifestRequest;
@@ -24,6 +26,7 @@ import com.itland.governance.infrastructure.observability.GovernanceMetrics;
 import com.itland.governance.infrastructure.opa.OpaClient;
 import com.itland.governance.infrastructure.opa.OpaDocuments;
 import com.itland.governance.infrastructure.opa.OpaException;
+import com.itland.governance.infrastructure.persistence.ApprovalRepository;
 import com.itland.platform.contracts.Digests;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -46,8 +49,9 @@ import java.util.UUID;
 /**
  * One evaluation attempt = one {@link GovernanceDecision}, obtained in two OPA passes over the same base context
  * (input contract 3.0). The detection pass returns the raw findings; Governance then selects the grants those findings
- * could accept ({@link ExemptionResolver}); the final pass re-evaluates every rule with the grants and returns the outcome. Both passes must run
- * on the active release, on the same bundle revisions, and report a complete evaluation.
+ * could accept ({@link ExemptionResolver}) and adds the approval evidence it holds for the exact content being evaluated;
+ * the final pass re-evaluates every rule with both and returns the outcome. Both passes must run on the active release,
+ * on the same bundle revisions, and report a complete evaluation.
  *
  * <p>OPA decides. Governance checks the contract ({@link DecisionAggregator}) and keeps the evidence. Any failure
  * (OPA unreachable, undefined document, missing bundle, parameter or fact, revision change between the passes,
@@ -64,6 +68,8 @@ public class PolicyEvaluationService {
   private final TeamConfigurationService teams;
   private final TeamGovernanceService teamGovernance;
   private final UsageProjector usage;
+  private final ApprovalEvidenceService approvalEvidence;
+  private final ApprovalRepository approvals;
   private final Blocking blocking;
   private final GovernanceMetrics metrics;
   private final GovernanceProperties.Opa opaProperties;
@@ -73,7 +79,8 @@ public class PolicyEvaluationService {
   private final Clock clock;
 
   public PolicyEvaluationService(OpaClient opa, PolicyConfigurationService configurations, ExemptionResolver grants,
-                                 TeamConfigurationService teams, TeamGovernanceService teamGovernance, UsageProjector usage, Blocking blocking,
+                                 TeamConfigurationService teams, TeamGovernanceService teamGovernance, UsageProjector usage,
+                                 ApprovalEvidenceService approvalEvidence, ApprovalRepository approvals, Blocking blocking,
                                  GovernanceMetrics metrics, GovernanceProperties properties, Json json, Clock clock) {
     this.opa = opa;
     this.configurations = configurations;
@@ -81,6 +88,8 @@ public class PolicyEvaluationService {
     this.teams = teams;
     this.teamGovernance = teamGovernance;
     this.usage = usage;
+    this.approvalEvidence = approvalEvidence;
+    this.approvals = approvals;
     this.blocking = blocking;
     this.metrics = metrics;
     this.opaProperties = properties.opa();
@@ -92,7 +101,8 @@ public class PolicyEvaluationService {
 
   /** What one attempt read before the first OPA call. */
   private record Prepared(PolicySnapshot snapshot, TeamConfiguration team, String teamStatus,
-                          List<TeamGovernance.EffectiveLimit> limits, UsageSnapshot usage, Instant now) {}
+                          List<TeamGovernance.EffectiveLimit> limits, UsageSnapshot usage, Instant now,
+                          ApprovalEvidenceService.Evidence approvalEvidence, ApprovalConfiguration approvalDefaults) {}
 
   /** Evidence gathered along one attempt; whatever exists when the attempt ends is stored with the decision. */
   private static final class Trace {
@@ -109,6 +119,7 @@ public class PolicyEvaluationService {
     String finalInputJson;
     Map<String, Object> configurationRevisions = Map.of();
     List<Map<String, Object>> grantVersions = List.of();
+    List<String> approvalEvidenceRefs = List.of();
     OpaDocuments.Answer<OpaDocuments.Detection> detection;
     OpaDocuments.Answer<OpaDocuments.Final> result;
 
@@ -132,7 +143,9 @@ public class PolicyEvaluationService {
           String status = teamGovernance.statusOf(request.teamId()).map(Enum::name).orElse(TeamGovernance.Status.ACTIVE.name());
           List<TeamGovernance.EffectiveLimit> limits = teamGovernance.effectiveLimits(request.teamId(), request.environment(), now);
           UsageSnapshot projected = usage.project(request, stage, plan, now);
-          return new Prepared(snapshot, team, status, limits, projected, now);
+          // Approval evidence is bound to the exact content: the manifest digest at stage 1, the plan digest at stage 2.
+          ApprovalEvidenceService.Evidence evidence = approvalEvidence.forTarget(request.id(), stage, trace.digest);
+          return new Prepared(snapshot, team, status, limits, projected, now, evidence, approvals.findActiveConfiguration().orElse(null));
         })
         .flatMap(prepared -> run(trace, prepared, principalRoles, plan))
         .onErrorResume(e -> {
@@ -164,7 +177,8 @@ public class PolicyEvaluationService {
     }
     Map<String, Object> base = OpaInputAssembler.base(new OpaInputAssembler.Context(trace.decisionId, trace.stage, prepared.now(),
         release == null ? "unverified" : release.id(), request, issuer, principalRoles, prepared.team(), prepared.teamStatus(), prepared.limits(),
-        prepared.snapshot().configuration(), prepared.usage(), plan));
+        withApprovalDefaults(prepared.snapshot().configuration(), prepared.approvalDefaults()), prepared.usage(), plan));
+    trace.approvalEvidenceRefs = prepared.approvalEvidence().caseIds();
     trace.baseContextJson = json.write(base);
     trace.baseContextDigest = Digests.sha256(json.write(OpaInputAssembler.comparable(base)));
     trace.configurationRevisions = configurationRevisions(prepared);
@@ -179,7 +193,8 @@ public class PolicyEvaluationService {
           // Only the grants a detected finding could accept go into the final input: one lookup, outside any transaction.
           return blocking.call(() -> grants.select(request, detection.result().findings(), prepared.now())).flatMap(selection -> {
             trace.grantVersions = selection.versions();
-            Map<String, Object> finalInput = OpaInputAssembler.finalInput(base, selection.exceptions(), selection.resourceExemptions(), List.of());
+            Map<String, Object> finalInput = OpaInputAssembler.finalInput(base, selection.exceptions(), selection.resourceExemptions(),
+                prepared.approvalEvidence().entries());
             trace.finalInputJson = json.write(finalInput);
             if (!trace.baseContextDigest.equals(Digests.sha256(json.write(OpaInputAssembler.comparable(finalInput))))) {
               return Mono.just(error(trace, "CONTEXT_CHANGED", "The final input does not carry the base context of the detection pass"));
@@ -268,7 +283,8 @@ public class PolicyEvaluationService {
     EvaluationEvidence evidence = new EvaluationEvidence(trace.evaluationTime, EvaluationEvidence.COMPLETED, null, trace.baseContextJson,
         trace.baseContextDigest, trace.finalInputJson, trace.detection.rawResult(), trace.result.rawResult(), trace.detection.bundleRevisions(),
         trace.result.bundleRevisions(), trace.detection.opaDecisionId(), trace.result.opaDecisionId(), trace.configurationRevisions,
-        trace.grantVersions, findings, requirements, result.approvalRequirements().isEmpty() ? null : Digests.sha256(requirements));
+        trace.grantVersions, findings, requirements, result.approvalRequirements().isEmpty() ? null : Digests.sha256(requirements),
+        trace.approvalEvidenceRefs);
     return new GovernanceDecision(trace.decisionId, trace.request.id(), trace.planId, trace.stage, type,
         release == null ? "" : release.id(), release == null ? Map.of() : release.revisions(), trace.snapshot.configurationVersion(), trace.digest,
         List.copyOf(matched), violations, approvals, List.copyOf(applied), null,
@@ -296,6 +312,27 @@ public class PolicyEvaluationService {
       quotas.put(limit.metric(), q);
     }
     out.put("quotas", quotas);
+    if (prepared.approvalDefaults() != null) out.put("approvalConfiguration", prepared.approvalDefaults().version());
+    return out;
+  }
+
+  /**
+   * The policies build each approval requirement from {@code approvals.requirements[policyId]} over
+   * {@code approvals.defaults}. The defaults are the active approval configuration (approver roles, quorum,
+   * separation of duties, deadline) unless the policy configuration already sets them.
+   */
+  @SuppressWarnings("unchecked")
+  static Map<String, Object> withApprovalDefaults(Map<String, Object> configuration, ApprovalConfiguration defaults) {
+    if (defaults == null || !(configuration.get("approvals") instanceof Map<?, ?> section) || section.containsKey("defaults")) return configuration;
+    Map<String, Object> values = new LinkedHashMap<>();
+    values.put("eligibleGroups", defaults.approverRoles());
+    values.put("quorum", defaults.requiredApprovals());
+    values.put("requesterMayApprove", !defaults.separationOfDuties());
+    values.put("expiresAfterSeconds", defaults.ttlHours() * 3600);
+    Map<String, Object> approvalsSection = new LinkedHashMap<>((Map<String, Object>) section);
+    approvalsSection.put("defaults", values);
+    Map<String, Object> out = new LinkedHashMap<>(configuration);
+    out.put("approvals", approvalsSection);
     return out;
   }
 
@@ -305,7 +342,8 @@ public class PolicyEvaluationService {
         trace.baseContextJson, trace.baseContextDigest, trace.finalInputJson, trace.detection == null ? null : trace.detection.rawResult(),
         trace.result == null ? null : trace.result.rawResult(), trace.detection == null ? Map.of() : trace.detection.bundleRevisions(),
         trace.result == null ? Map.of() : trace.result.bundleRevisions(), trace.detection == null ? null : trace.detection.opaDecisionId(),
-        trace.result == null ? null : trace.result.opaDecisionId(), trace.configurationRevisions, trace.grantVersions, List.of(), null, null);
+        trace.result == null ? null : trace.result.opaDecisionId(), trace.configurationRevisions, trace.grantVersions, List.of(), null, null,
+        trace.approvalEvidenceRefs);
     return new GovernanceDecision(trace.decisionId, trace.request.id(), trace.planId, trace.stage, DecisionType.ERROR,
         release == null ? "" : release.id(), release == null ? Map.of() : release.revisions(),
         trace.snapshot == null ? 0 : trace.snapshot.configurationVersion(), trace.digest, List.of(), List.of(), List.of(), List.of(), message,

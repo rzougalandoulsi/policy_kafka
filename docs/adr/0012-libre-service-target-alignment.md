@@ -49,8 +49,10 @@ edited accordingly.
   Orchestrator's state token.
 - **ADR 0009**: team configuration becomes normalised tables with a revision; `team_configuration_history` is replaced
   by `audit_event` and the evaluation artifacts.
-- **ADR 0011**: the legacy and shadow engine modes, `approval_configuration` and the synchronous release are removed in
-  Phase 5; approval requirements come from OPA.
+- **ADR 0011**: the legacy and shadow engine modes and the synchronous release are removed in Phase 5; approval
+  requirements come from OPA. `approval_configuration` was kept after all, as the source of the default approver
+  settings handed to the policies (`approvals.defaults`): the admin console edits it, and it goes with
+  `policy_configuration` when the console is reworked (Phase 7).
 - The OPA contract moves to major 3 (two documents, `evaluation/violations` and `evaluation/decision`); all six
   bundles move in one release (ADR 0007).
 - Production use of resource exemptions waits for the real backend to prove incarnation continuity; without an

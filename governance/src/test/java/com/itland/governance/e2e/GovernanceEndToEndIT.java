@@ -60,7 +60,6 @@ import static org.awaitility.Awaitility.await;
     "governance.outbox.poll-interval=200ms",
     "governance.work.retry-backoff=1s",
     "governance.workflow.evaluation-retry-backoff=2s",
-    "governance.workflow.approval-expiry-interval=5s",
     "governance.metrics.refresh-interval=5s",
     "spring.security.oauth2.resourceserver.jwt.issuer-uri=https://test-issuer"})
 @Import(TestSecurityConfig.class)
@@ -395,7 +394,10 @@ class GovernanceEndToEndIT {
 
     client.post().uri("/api/v1/approvals/" + approvalId + "/decisions").header("Authorization", "Bearer " + APPROVER).contentType(MediaType.APPLICATION_JSON)
         .bodyValue(Map.of("verdict", "APPROVE", "comment", "ok")).exchange().expectStatus().isOk()
-        .expectBody().jsonPath("$.approval.status").isEqualTo("APPROVED").jsonPath("$.requestStatus").isEqualTo("PLAN_AUTHORIZED");
+        // The vote approves the case; the plan is released by the re-evaluation that follows, not by this call.
+        .expectBody().jsonPath("$.approval.status").isEqualTo("APPROVED").jsonPath("$.requestStatus").isEqualTo("PENDING_APPROVAL_STAGE2")
+        .jsonPath("$.approval.requirements[0].requirementId").isEqualTo("PROD_TOPIC_DELETE_REQUIRES_APPROVAL")
+        .jsonPath("$.approval.requirements[0].satisfied").isEqualTo(true);
     // Idempotent replay of the same verdict.
     client.post().uri("/api/v1/approvals/" + approvalId + "/decisions").header("Authorization", "Bearer " + APPROVER).contentType(MediaType.APPLICATION_JSON)
         .bodyValue(Map.of("verdict", "APPROVE")).exchange().expectStatus().isOk();
@@ -405,21 +407,30 @@ class GovernanceEndToEndIT {
 
     List<Map<String, Object>> audit = client.get().uri("/api/v1/admin/audit?requestId=" + delete).header("Authorization", "Bearer " + AUDITOR).exchange()
         .expectStatus().isOk().expectBody(List.class).returnResult().getResponseBody();
-    assertThat(audit).extracting(a -> (String) a.get("action")).contains("APPROVAL_OPENED", "APPROVAL_DECISION", "APPROVAL_RELEASE_STAGE2", "REQUEST_COMPLETED");
-    // Whatever implementation owns the approval, exactly one AUTHORIZE_PLAN left Governance.
+    assertThat(audit).extracting(a -> (String) a.get("action"))
+        .contains("APPROVAL_OPENED", "APPROVAL_DECISION", "APPROVAL_APPROVED", "APPROVAL_RELEASE_STAGE2", "REQUEST_COMPLETED");
+    // Exactly one AUTHORIZE_PLAN left Governance.
     assertThat(jdbc.sql("SELECT count(*) FROM kafka_outbox WHERE request_id = :r AND headers->>'commandType' = 'AUTHORIZE_PLAN'").param("r", delete).query(Long.class).single()).isEqualTo(1L);
     Map<String, Object> resolved = client.get().uri("/api/v1/approvals/" + approvalId).header("Authorization", "Bearer " + APPROVER).exchange()
         .expectStatus().isOk().expectBody(Map.class).returnResult().getResponseBody();
     Map<String, Object> approvalRow = (Map<String, Object>) resolved.get("approval");
-    switch (workflow.mode()) {
-      case FLOWABLE -> assertThat(approvalRow).containsEntry("engine", "FLOWABLE").hasEntrySatisfying("processInstanceId", v -> assertThat(v).isNotNull());
-      case SHADOW -> {
-        assertThat(approvalRow).containsEntry("engine", "LEGACY").hasEntrySatisfying("processInstanceId", v -> assertThat(v).isNotNull());
-        assertThat(audit).filteredOn(a -> "WORKFLOW_SHADOW_OUTCOME".equals(a.get("action")))
-            .singleElement().satisfies(a -> assertThat((Map<String, Object>) a.get("details")).containsEntry("engineOutcome", "APPROVED").containsEntry("match", true));
-      }
-      case LEGACY -> assertThat(approvalRow).containsEntry("engine", "LEGACY").containsEntry("processInstanceId", null);
-    }
+    assertThat(approvalRow).containsEntry("roundNumber", 1).hasEntrySatisfying("processInstanceId", v -> assertThat(v).isNotNull())
+        .hasEntrySatisfying("evidenceExpiresAt", v -> assertThat(v).isNotNull());
+    assertThat((List<Map<String, Object>>) resolved.get("decisions")).singleElement()
+        .satisfies(d -> assertThat(d).containsEntry("approverId", "approver-1").containsEntry("verdict", "APPROVE"));
+
+    // The reapproval loop is closed by evidence, not by skipping the policy: the last evaluation ran the approval rule
+    // again, was handed the evidence of this case, and the policies found the requirement satisfied by it.
+    String revalidation = (String) decisions(delete).get(2).get("id");
+    assertThat(decisions(delete).get(2)).containsEntry("type", "ALLOW");
+    assertThat(jdbc.sql("SELECT approval_evidence_refs::text FROM policy_evaluation WHERE id = :id").param("id", revalidation).query(String.class).single())
+        .contains(approvalId);
+    assertThat(jdbc.sql("SELECT disposition || '/' || approval_case_id FROM policy_finding WHERE evaluation_id = :id AND policy_id = 'PROD_TOPIC_DELETE_REQUIRES_APPROVAL'")
+        .param("id", revalidation).query(String.class).list()).containsExactly("APPROVAL_SATISFIED/" + approvalId);
+    assertThat(jdbc.sql("SELECT disposition FROM policy_finding WHERE evaluation_id = :id AND policy_id = 'PROD_TOPIC_DELETE_REQUIRES_APPROVAL'")
+        .param("id", (String) decisions(delete).get(1).get("id")).query(String.class).list()).containsExactly("APPROVAL_PENDING");
+    assertThat(jdbc.sql("SELECT count(*) FROM request_artifact WHERE request_id = :r AND artifact_type = 'APPROVAL_EVIDENCE'").param("r", delete).query(Long.class).single())
+        .isEqualTo(1L);
   }
 
   @Test
@@ -563,7 +574,7 @@ class GovernanceEndToEndIT {
     assertThat(prometheus).contains("governance_opa_evaluation_seconds").contains("governance_decisions_total")
         .contains("governance_outbox_pending").contains("governance_approvals_pending").contains("governance_policy_revision_match")
         .contains("governance_usage_snapshots_total").contains("governance_quota_reservations_open")
-        .contains("governance_approvals_legacy_pending").contains("governance_workflow_jobs_deadletter").contains("governance_workflow_instances_active")
+        .contains("governance_workflow_jobs_deadletter").contains("governance_workflow_instances_active")
         .contains("kafka_consumer_");
   }
 
@@ -722,17 +733,19 @@ class GovernanceEndToEndIT {
       Map<String, Object> body = client.post().uri("/api/v1/approvals/" + id + "/decisions").header("Authorization", "Bearer " + APPROVER)
           .contentType(MediaType.APPLICATION_JSON).bodyValue(Map.of("verdict", "APPROVE", "comment", "race")).exchange()
           .expectStatus().isOk().expectBody(Map.class).returnResult().getResponseBody();
-      return (String) body.get("requestStatus");
+      return (String) ((Map<String, Object>) body.get("approval")).get("status");
     });
     var a = approve.apply(approvalFirst);
     var b = approve.apply(approvalSecond);
     go.countDown();
-    List<String> outcomes = List.of(a.get(60, java.util.concurrent.TimeUnit.SECONDS), b.get(60, java.util.concurrent.TimeUnit.SECONDS));
-    assertThat(outcomes).containsExactlyInAnyOrder("PLAN_AUTHORIZED", "PLAN_REJECTED");
+    // Both cases are approved; an approval is not an authorization. The two re-evaluations are serialised on the team
+    // and the second one sees the first plan's reservation.
+    assertThat(List.of(a.get(60, java.util.concurrent.TimeUnit.SECONDS), b.get(60, java.util.concurrent.TimeUnit.SECONDS))).containsExactly("APPROVED", "APPROVED");
+    await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> assertThat(List.of((String) request(DEV, first).get("status"), (String) request(DEV, second).get("status")))
+        .containsExactlyInAnyOrder("COMPLETED", "PLAN_REJECTED"));
 
-    String admitted = "PLAN_AUTHORIZED".equals(outcomes.get(0)) ? first : second;
+    String admitted = "COMPLETED".equals(request(DEV, first).get("status")) ? first : second;
     String refused = admitted.equals(first) ? second : first;
-    awaitStatus(admitted, "COMPLETED");
     List<Map<String, Object>> refusedDecisions = decisions(refused);
     Map<String, Object> last = refusedDecisions.get(refusedDecisions.size() - 1);
     assertThat(last).containsEntry("type", "DENY");
@@ -763,19 +776,14 @@ class GovernanceEndToEndIT {
     Map<String, Object> approval = pending.stream().filter(a -> requestId.equals(a.get("requestId"))).findFirst().orElseThrow();
     String approvalId = (String) approval.get("id");
 
-    if (workflow.mode() == GovernanceProperties.Workflow.Engine.FLOWABLE) {
-      // The deadline is the engine's boundary timer: run it now instead of waiting 72 hours.
-      engineConfiguration.getAsyncExecutor().shutdown();
-      try {
-        Job timer = management.createTimerJobQuery().processInstanceId((String) approval.get("processInstanceId")).singleResult();
-        management.moveTimerToExecutableJob(timer.getId());
-        management.executeJob(timer.getId());
-      } finally {
-        engineConfiguration.getAsyncExecutor().start();
-      }
-    } else {
-      // Legacy rows expire through the sweep (5 s in this suite) once their TTL has passed.
-      jdbc.sql("UPDATE approval_request SET expires_at = now() - interval '1 minute' WHERE id = :id").param("id", approvalId).update();
+    // The deadline is the engine's boundary timer: run it now instead of waiting 72 hours.
+    engineConfiguration.getAsyncExecutor().shutdown();
+    try {
+      Job timer = management.createTimerJobQuery().processInstanceId((String) approval.get("processInstanceId")).singleResult();
+      management.moveTimerToExecutableJob(timer.getId());
+      management.executeJob(timer.getId());
+    } finally {
+      engineConfiguration.getAsyncExecutor().start();
     }
     awaitStatus(requestId, "APPROVAL_EXPIRED");
     client.get().uri("/api/v1/approvals/" + approvalId).header("Authorization", "Bearer " + APPROVER).exchange().expectStatus().isOk()
@@ -820,7 +828,7 @@ class GovernanceEndToEndIT {
     }
     await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(
         jdbc.sql("SELECT status FROM kafka_inbox WHERE event_id = :e").param("e", replayId).query(String.class).optional()).contains("IGNORED"));
-    assertThat(jdbc.sql("SELECT count(*) FROM approval_request WHERE request_id = :r").param("r", requestId).query(Long.class).single()).isEqualTo(1L);
+    assertThat(jdbc.sql("SELECT count(*) FROM approval_case WHERE request_id = :r").param("r", requestId).query(Long.class).single()).isEqualTo(1L);
     assertThat(request(DEV, requestId)).containsEntry("status", "PENDING_APPROVAL_STAGE2");
 
     List<Map<String, Object>> approvals = client.get().uri("/api/v1/approvals?status=PENDING").header("Authorization", "Bearer " + APPROVER).exchange()
@@ -828,7 +836,7 @@ class GovernanceEndToEndIT {
     String approvalId = (String) approvals.stream().filter(a -> requestId.equals(a.get("requestId"))).findFirst().orElseThrow().get("id");
     client.post().uri("/api/v1/approvals/" + approvalId + "/decisions").header("Authorization", "Bearer " + APPROVER).contentType(MediaType.APPLICATION_JSON)
         .bodyValue(Map.of("verdict", "APPROVE", "comment", "after replay")).exchange().expectStatus().isOk()
-        .expectBody().jsonPath("$.requestStatus").isEqualTo("PLAN_AUTHORIZED");
+        .expectBody().jsonPath("$.approval.status").isEqualTo("APPROVED");
     awaitStatus(requestId, "COMPLETED");
   }
 
@@ -975,7 +983,7 @@ class GovernanceEndToEndIT {
 
     String dryRun = acceptedV2(submission("DRY_RUN", "repo-v2-prod", "production", List.of()));
     assertThat(awaitV2(dryRun, "DRY_RUN_COMPLETED")).containsEntry("statusReasonCode", "PLAN_APPROVAL_REQUIRED");
-    assertThat(jdbc.sql("SELECT count(*) FROM approval_request WHERE request_id = :r").param("r", dryRun).query(Long.class).single())
+    assertThat(jdbc.sql("SELECT count(*) FROM approval_case WHERE request_id = :r").param("r", dryRun).query(Long.class).single())
         .as("a dry run opens no approval").isZero();
 
     String apply = acceptedV2(submission("APPLY", "repo-v2-prod", "production", List.of()));
@@ -985,7 +993,7 @@ class GovernanceEndToEndIT {
     client.post().uri("/api/v2/requests/" + apply + "/cancel").header("Authorization", "Bearer " + DEV).contentType(MediaType.APPLICATION_JSON)
         .bodyValue(Map.of("reason", "no longer needed")).exchange().expectStatus().isOk()
         .expectBody().jsonPath("$.status").isEqualTo("CANCELLED").jsonPath("$.statusReasonCode").isEqualTo("CANCELLED_BY_REQUESTER");
-    assertThat(jdbc.sql("SELECT status FROM approval_request WHERE request_id = :r").param("r", apply).query(String.class).list()).containsExactly("CANCELLED");
+    assertThat(jdbc.sql("SELECT status_projection FROM approval_case WHERE request_id = :r").param("r", apply).query(String.class).list()).containsExactly("CANCELLED");
     assertThat(commandsSent(apply, "REJECT_PLAN")).isEqualTo(1);
     assertThat(commandsSent(apply, "AUTHORIZE_PLAN")).isZero();
 
@@ -1322,7 +1330,7 @@ class GovernanceEndToEndIT {
     var evidence = new com.itland.governance.domain.decision.EvaluationEvidence(Instant.now(), "COMPLETED", null, null, null, null, null, null, Map.of(), Map.of(),
         null, null, Map.of(), List.of(), List.of(new com.itland.governance.domain.decision.EvaluationEvidence.Finding("k", "AUTHORIZED_PREFIX_REQUIRED", "1",
             "AUTHORIZED_PREFIX", "RESOURCE", "TOPIC:development/old-billing", "TOPIC", "development/old-billing", null, "/name", "CREATE", "a", "DENY", "EXEMPTED",
-            "PRINCIPAL_EXCEPTION", exceptionId, 1L, null, "c", "m", Map.of())), null, null);
+            "PRINCIPAL_EXCEPTION", exceptionId, 1L, null, "c", "m", Map.of())), null, null, List.of());
     var withEvidence = new com.itland.governance.domain.decision.GovernanceDecision(decision.id(), decision.requestId(), decision.planId(), decision.stage(),
         decision.type(), decision.policyRevision(), decision.policyRevisions(), decision.configurationVersion(), decision.digest(), decision.matchedPolicies(),
         decision.violations(), decision.approvalRequirements(), decision.appliedExceptions(), null, 1L, decision.evaluatedAt(), evidence);

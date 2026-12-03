@@ -1,5 +1,11 @@
 # ADR 0011: Human approvals on an embedded Flowable engine, same datasource, outbox unchanged
 
+> **Amended by ADR 0012 (2026-12-03).** The engine, the datasource and the outbox are as decided here. What changed:
+> the legacy and shadow modes are removed; approval requirements (groups, quorum, requester rule, expiry, target) come
+> from the policy evaluation and votes are recorded per requirement (`approval_case`, `approval_action`); the process
+> ends with the human outcome, and the policy re-evaluation and the release run afterwards from a durable work item
+> instead of inside the approver's transaction. `docs/governance.md` ("Approvals") describes the current behaviour.
+
 ## Context
 Approvals were a hand-written state machine: `ApprovalService` (quorum in Java, idempotent verdicts under a row
 lock), `ApprovalReleaseService` (revalidation with OPA, digest and freshness checks, outbox commands) and

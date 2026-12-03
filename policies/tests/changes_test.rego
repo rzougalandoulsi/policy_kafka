@@ -33,6 +33,24 @@ test_requirement_settings_come_from_parameters if {
 	r.expiresAfterSeconds == 3600
 }
 
+test_approval_defaults_apply_to_every_policy_and_one_policy_can_override_them if {
+	defaults := {"eligibleGroups": ["team-lead"], "quorum": 2, "requesterMayApprove": true, "expiresAfterSeconds": 600}
+	inp := f.with_parameters(f.plan("production", [f.delete_topic("team-a.old")]), {"approvals": object.union(f.config.approvals, {"defaults": defaults})})
+	r := f.decide(inp).approvalRequirements[0]
+	r.eligibleGroups == ["team-lead"]
+	r.quorum == 2
+	r.requesterMayApprove == true
+	r.expiresAfterSeconds == 600
+
+	overridden := f.with_parameters(f.plan("production", [f.delete_topic("team-a.old")]), {"approvals": object.union(f.config.approvals, {
+		"defaults": defaults,
+		"requirements": {"PROD_TOPIC_DELETE_REQUIRES_APPROVAL": {"quorum": 1}},
+	})})
+	o := f.decide(overridden).approvalRequirements[0]
+	o.quorum == 1
+	o.eligibleGroups == ["team-lead"]
+}
+
 test_high_impact_plan_requires_approval if {
 	d := f.decide(f.plan("staging", [f.create_topic("team-a.one", 30), f.create_topic("team-a.two", 30)]))
 	d.outcome == "REQUIRE_APPROVAL"

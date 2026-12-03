@@ -2,7 +2,6 @@ package com.itland.governance.infrastructure.observability;
 
 import com.itland.governance.application.approvals.workflow.ApprovalProcess;
 import com.itland.governance.configuration.Blocking;
-import com.itland.governance.domain.approval.ApprovalEngine;
 import com.itland.governance.infrastructure.persistence.ApprovalRepository;
 import com.itland.governance.infrastructure.persistence.DeadLetterRepository;
 import com.itland.governance.infrastructure.persistence.InboxRepository;
@@ -54,7 +53,6 @@ public class MetricsRefreshJob {
       metrics.inboxRetry(inbox.countByStatus("RECEIVED"));
       metrics.deadLetters(deadLetters.countOpen());
       metrics.reservationsOpen(reservations.countOpen(clock.instant()));
-      metrics.legacyApprovalsPending(approvals.countPending(ApprovalEngine.LEGACY));
       metrics.workflowInstancesActive(runtime.createProcessInstanceQuery()
           .processDefinitionKeys(java.util.Set.of(ApprovalProcess.MANIFEST_APPROVAL, ApprovalProcess.ACTION_PLAN_APPROVAL)).count());
       metrics.workflowTimersPending(management.createTimerJobQuery().count());

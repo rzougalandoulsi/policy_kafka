@@ -47,7 +47,7 @@ Every error response carries the same body:
 | 403 | `FORBIDDEN` | Caller lacks the role, team membership or environment access. | |
 | 404 | `NOT_FOUND` | Unknown request, approval, exception, version, or no plan yet. | |
 | 409 | `IDEMPOTENCY_CONFLICT` | Same `Idempotency-Key` reused with a different manifest. | `requestId` of the original. |
-| 409 | `APPROVAL_RULE` | Approver role missing, separation of duties, approval not pending, or similar rule. | |
+| 409 | `APPROVAL_RULE`, `TARGET_MISMATCH`, `UNKNOWN_REQUIREMENT`, `IDEMPOTENCY_CONFLICT` | A vote refused: separation of duties, case not pending, opposite vote already recorded, another digest than the case's target, unknown requirement, idempotency key reused with another body. | |
 | 409 | `APPROVAL_CONFLICT` | Two verdicts raced on the same workflow step. Retry. `Retry-After: 1`. | |
 | 409 | `STATE_CONFLICT` | Illegal state transition, or the workflow task behind the approval is gone. | |
 | 409 | `TEAM_CONFIGURATION_EXTERNAL` | Team row is owned by an external registry and the write did not take ownership back. | |
@@ -171,25 +171,29 @@ administrators. Returns the `RequestView`.
 
 ## Approvals
 
-### `GET /api/v1/approvals` — list approvals
+An approval case is one round of human approval on one exact content: the manifest digest (stage `MANIFEST`) or the plan digest (stage `ACTION_PLAN`). Its requirements are the ones the policy evaluation left outstanding; each names the groups that may vote, a quorum and whether the requester may vote. Groups are matched against the roles of the caller's token.
+
+### `GET /api/v1/approvals` — list approval cases
 
 Approvers and auditors see all. Plain team members must pass `teamId` of one of their teams.
 
 - Query: `status` ([ApprovalStatus](#enumerations), optional), `teamId` (optional), `limit` (default 100).
-- 200: array of [ApprovalRequest](#approvalrequest).
+- 200: array of [ApprovalCase](#approvalcase). The per-requirement tally (`approvals`, `satisfied`) is only filled in by the detail endpoint.
 
-### `GET /api/v1/approvals/{approvalId}` — approval with recorded verdicts
+### `GET /api/v1/approvals/{approvalId}` — case with its requirements and recorded votes
 
-- 200: [ApprovalDetail](#approvaldetail).
+- 200: [ApprovalDetail](#approvaldetail). Readable by the requester, members of the team, approvers, auditors, and anyone holding an eligible group of one of the case's requirements.
 
-### `POST /api/v1/approvals/{approvalId}/decisions` — record a verdict
+### `POST /api/v1/approvals/{approvalId}/decisions` — record a vote
 
-Authorization: approver role.
+Authorization: the caller must hold at least one eligible group of a requirement of the case (403 otherwise).
 
-- Body: `{ "verdict": "APPROVE" | "REJECT", "comment": "optional, max 2000 chars" }`
-- 200: [ApprovalDetail](#approvaldetail). Idempotent per approver. When the quorum is reached the request is revalidated with OPA and released inside the same transaction, so `requestStatus` in the response already reflects the release.
-- 409: `APPROVAL_RULE`, `APPROVAL_CONFLICT` or `STATE_CONFLICT`.
-- 503: OPA failed during revalidation. The verdict is rolled back.
+- Header: `Idempotency-Key` (optional, recommended). The same key with the same body returns the recorded result; with another body it is a 409 `IDEMPOTENCY_CONFLICT`. Without a key, repeating the same action is a replay.
+- Body: `{ "action": "APPROVE" | "REJECT", "requirementId": "optional", "expectedTargetDigest": "optional", "comment": "optional, max 2000 chars" }`. `verdict` is accepted as an earlier name of `action`. Without `requirementId` the vote applies to every requirement of the case the caller may decide. `expectedTargetDigest` is the digest the approver reviewed; when it is not the case's `targetDigest` the vote is refused. No other field is read: approver identity, quorum figures and workflow variables cannot be supplied.
+- 200: [ApprovalDetail](#approvaldetail). One vote per principal and requirement. One `REJECT` ends the case and the request (`STAGE1_DENIED` or `PLAN_REJECTED`), and `requestStatus` in the response shows it. When every requirement has its quorum the case becomes `APPROVED`, and `requestStatus` is still `PENDING_APPROVAL_*`: the request is then evaluated again with the approval evidence, and that evaluation, not the vote, submits the manifest or authorizes the plan. Poll the request.
+- 409: `APPROVAL_RULE` (separation of duties, case not pending, deadline passed, opposite vote already recorded), `TARGET_MISMATCH`, `UNKNOWN_REQUIREMENT`, `IDEMPOTENCY_CONFLICT`, `APPROVAL_CONFLICT` or `STATE_CONFLICT`.
+
+After an approved case the request can still end otherwise: denied, if the evaluation now finds a blocking violation; replanned (`SUBMITTED`, reason code `PLAN_STALE_REPLANNING`), if the confirmed state moved past the approved plan, in which case the new plan needs its own approval; held for another round (reason code `APPROVAL_REQUIRED_AGAIN`), if a requirement is still outstanding; or `FAILED` with reason code `POLICY_EVALUATION_UNAVAILABLE`, if the evaluation could not be obtained within the retry budget.
 
 ## Administration: policy configuration, bundles and releases
 
@@ -486,26 +490,31 @@ and the message names the metric (`TOPICS`, `TOPIC_PARTITIONS`, ...).
 }
 ```
 
-### ApprovalRequest
+### ApprovalCase
 
 ```
 {
-  "id": string, "requestId": string, "stage": "REQUEST" | "ACTION_PLAN", "decisionId": string,
-  "planId": string?, "planDigest": string?, "digest": string,
-  "status": ApprovalStatus, "requesterId": string,
-  "requiredApprovals": int, "approverRoles": [string], "separationOfDuties": bool,
-  "requirements": [ ApprovalRequirement ],
-  "expiresAt": instant, "version": long, "createdAt": instant, "resolvedAt": instant?, "resolutionReason": string?,
-  "engine": "LEGACY" | "FLOWABLE", "processInstanceId": string?
+  "id": string, "requestId": string, "stage": "MANIFEST" | "ACTION_PLAN", "roundNumber": int,
+  "status": ApprovalStatus, "planId": string?, "targetDigest": string, "manifestDigest": string, "planDigest": string?,
+  "requirements": [ {
+    "requirementId": string, "requirementVersion": int, "eligibleGroups": [string], "quorum": int,
+    "requesterMayApprove": bool, "expiresAfterSeconds": int, "message": string?, "findingKeys": [string],
+    "approvals": int, "satisfied": bool
+  } ],
+  "requirementsDigest": string, "openingEvaluationId": string, "policyReleaseId": string, "requesterId": string,
+  "deadlineAt": instant, "createdAt": instant, "completedAt": instant?, "resolutionReason": string?,
+  "evidenceExpiresAt": instant?, "revision": long, "processInstanceId": string?
 }
 ```
+
+`approvals` counts distinct principals. `evidenceExpiresAt` is set once the case is approved: past it, the policies no longer accept the approval and ask for a new one.
 
 ### ApprovalDetail
 
 ```
 {
-  "approval": ApprovalRequest,
-  "decisions": [ { "id": string, "approvalId": string, "approverId": string, "verdict": "APPROVE" | "REJECT", "comment": string?, "decidedAt": instant } ],
+  "approval": ApprovalCase,
+  "decisions": [ { "id": string, "requirementId": string, "approverId": string, "verdict": "APPROVE" | "REJECT", "comment": string?, "decidedAt": instant } ],
   "requestStatus": RequestStatus, "teamId": string, "repositoryId": string, "environment": string
 }
 ```
@@ -638,7 +647,7 @@ provenance only: the exemption follows the resource inside the team, not the rep
 | Type | Values |
 |---|---|
 | RequestStatus | `RECEIVED`, `STAGE1_DENIED`, `PENDING_APPROVAL_STAGE1`, `SUBMITTED`, `PLAN_PROPOSED`, `PENDING_APPROVAL_STAGE2`, `PLAN_AUTHORIZED`, `PLAN_REJECTED`, `EVALUATION_ERROR`, `APPROVAL_EXPIRED`, `STALE_PLAN`, `REJECTED_BY_ORCHESTRATOR`, `COMPLETED`, `FAILED`. Terminal: STAGE1_DENIED, PLAN_REJECTED, APPROVAL_EXPIRED, STALE_PLAN, REJECTED_BY_ORCHESTRATOR, COMPLETED, FAILED. |
-| ApprovalStatus | `PENDING`, `APPROVED`, `REJECTED`, `EXPIRED`, `CANCELLED` |
+| ApprovalStatus | `PENDING`, `APPROVED`, `REJECTED`, `EXPIRED`, `CANCELLED`, `SUPERSEDED` (the plan it was opened for was replaced) |
 | ApprovalVerdict | `APPROVE`, `REJECT` |
 | ApprovalEngine | `LEGACY`, `FLOWABLE` |
 | GovernanceStage | `REQUEST` (stage 1, manifest), `ACTION_PLAN` (stage 2, plan) |
