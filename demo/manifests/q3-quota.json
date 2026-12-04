@@ -1,0 +1,14 @@
+{
+  "teamId": "team-a",
+  "repositoryId": "reporting-service",
+  "environment": "development",
+  "resources": {
+    "topics": [
+      {"name": "team-a.reporting.daily", "partitions": 1, "retentionMs": 86400000},
+      {"name": "team-a.reporting.weekly", "partitions": 1, "retentionMs": 86400000},
+      {"name": "team-a.reporting.monthly", "partitions": 1, "retentionMs": 86400000}
+    ],
+    "rbac": [],
+    "identityPools": []
+  }
+}

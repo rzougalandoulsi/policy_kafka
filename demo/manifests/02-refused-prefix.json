@@ -1,0 +1,12 @@
+{
+  "teamId": "team-a",
+  "repositoryId": "billing-service",
+  "environment": "development",
+  "resources": {
+    "topics": [
+      {"name": "billing.invoices", "partitions": 3, "retentionMs": 86400000}
+    ],
+    "rbac": [],
+    "identityPools": []
+  }
+}

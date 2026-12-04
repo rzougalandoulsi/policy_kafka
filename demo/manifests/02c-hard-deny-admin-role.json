@@ -1,0 +1,12 @@
+{
+  "teamId": "team-a",
+  "repositoryId": "platform-access",
+  "environment": "development",
+  "resources": {
+    "topics": [],
+    "rbac": [
+      {"principal": "service-account-123", "role": "CloudClusterAdmin", "resource": "cluster"}
+    ],
+    "identityPools": []
+  }
+}

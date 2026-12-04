@@ -11,8 +11,9 @@
   Names used here are copied from the code and must be kept in sync with it:
     - request states and transitions ........ governance/src/main/java/com/itland/governance/domain/request/RequestStatus.java, RequestLifecycle.java
     - command and event names ............... contracts/src/main/avro/GovernanceTypes.avsc
-    - topics, digests, delivery semantics ... docs/kafka-contract.md
-    - decision precedence ................... policies/bundles/core/core.rego (HARD_DENY > DENY > REQUIRE_APPROVAL > ALLOW)
+    - topics, digests, tokens, delivery ..... docs/kafka-contract.md (contract version 2)
+    - team slot and authorization ledger .... governance/src/main/resources/db/migration/V16__execution_authorization_and_team_slot.sql
+    - decision composition ................. policies/bundles/core/evaluation.rego (DENY, else REQUIRE_APPROVAL, else ALLOW)
     - policy ids, severity, bypassable ...... catalog lists in policies/bundles/*/
     - REST endpoints and status codes ....... docs/governance.md
     - services and ports (component map) .... deploy/docker-compose.yml
@@ -239,14 +240,14 @@
   <section class="panel invariants">
     <h2>Invariants that hold in every scenario</h2>
     <ul>
-      <li>Exactly two topics carry the Governance ↔ Orchestrator protocol: <code>requests.manifest</code> (commands <code>SUBMIT_MANIFEST</code>, <code>AUTHORIZE_PLAN</code>, <code>REJECT_PLAN</code>) and <code>response.manifest</code> (events <code>PLAN_PROPOSED</code>, <code>MANIFEST_COMPLETED</code>, <code>MANIFEST_FAILED</code>, <code>MANIFEST_REJECTED</code>).</li>
+      <li>Exactly two topics carry the Governance ↔ Orchestrator protocol: <code>requests.manifest</code> (commands <code>SUBMIT_MANIFEST</code>, <code>AUTHORIZE_PLAN</code>, <code>REJECT_PLAN</code>, <code>GET_PLAN_STATUS</code>, <code>REGISTER_TEAM</code>) and <code>response.manifest</code> (events <code>PLAN_PROPOSED</code>, <code>EXECUTION_STARTED</code>, <code>PLAN_STALE</code>, <code>MANIFEST_COMPLETED</code>, <code>MANIFEST_FAILED</code>, <code>MANIFEST_REJECTED</code>, <code>PLAN_STATUS</code>, <code>TEAM_REGISTERED</code>).</li>
       <li>Every status transition is checked by <code>RequestLifecycle</code> and appended to <code>request_status_history</code>; commands leave through a transactional outbox, events arrive through an inbox keyed by <code>eventId</code>.</li>
-      <li>Six bundles (<code>core</code>, <code>manifests</code>, <code>naming</code>, <code>quotas</code>, <code>resources</code>, <code>changes</code>) are composed by <code>core</code> into one decision. Decision precedence is <code>HARD_DENY &gt; DENY &gt; REQUIRE_APPROVAL &gt; ALLOW</code>. Only bypassable violations honour exceptions, and only exceptions Governance itself resolved. Approval requirements are never bypassable.</li>
-      <li>The Orchestrator releases Actions only after verifying <code>decisionId + planId + planDigest + stateVersion</code>. A plan computed against an older <code>stateVersion</code> ends as <code>STALE_PLAN</code>.</li>
-      <li>OPA unreachable, a bundle revision that differs from the active release, a missing bundle or a Java/Rego disagreement all yield <code>ERROR</code>: nothing is published and the API answers 503.</li>
+      <li>Six bundles (<code>core</code>, <code>manifests</code>, <code>naming</code>, <code>quotas</code>, <code>resources</code>, <code>changes</code>) are composed by <code>core</code> into one decision: <code>DENY</code> when the evaluation is incomplete or a finding still blocks, otherwise <code>REQUIRE_APPROVAL</code> when an approval is still open, otherwise <code>ALLOW</code>. A finding can be lifted only by the kinds of grant it accepts (an exception, a resource exemption, an approval) and only by grants Governance itself resolved. A hard deny accepts none.</li>
+      <li>One apply request per team runs at a time: Governance holds a team execution slot, and every acquisition raises its <code>teamFencingToken</code>. The Orchestrator executes a plan only after checking <code>planId</code>, <code>planDigest</code>, <code>expectedStateToken</code> and <code>teamFencingToken</code>. A plan computed against an older state is refused with <code>PLAN_STALE</code>; Governance asks for a new plan up to three times, then the request ends as <code>STALE_PLAN</code>.</li>
+      <li>OPA unreachable, a bundle revision that differs from the active release, a missing bundle or a result that breaks the contract all yield <code>ERROR</code>: nothing is published and the API answers 503.</li>
       <li>In deployed environments the policy set is pinned by <code>deploy/helm/governance/releases/&lt;env&gt;.json</code>: Workflow B publishes signed, immutable revisions, Workflows C and E change the file through pull requests, the OPA sidecar pulls exactly the pinned revisions and verifies their signatures, and a pod serves only when the whole set is active. Upload, activate and rollback through the API answer <code>409 POLICY_SOURCE_IS_GIT</code>.</li>
     </ul>
-    <p>Sources: <code>docs/governance.md</code>, <code>docs/kafka-contract.md</code>, <code>docs/admin-ui.md</code>, <code>deploy/docker-compose.yml</code>, the Flyway migrations, <code>RequestLifecycle.java</code>, <code>GovernanceTypes.avsc</code>, <code>decision.rego</code>, <code>catalog.rego</code>. Keep this page in step with them.</p>
+    <p>Sources: <code>docs/governance.md</code>, <code>docs/kafka-contract.md</code>, <code>docs/admin-ui.md</code>, <code>deploy/docker-compose.yml</code>, the Flyway migrations, <code>RequestLifecycle.java</code>, <code>GovernanceTypes.avsc</code>, <code>policies/bundles/core/evaluation.rego</code>, ADR 0012 and ADR 0013. Keep this page in step with them.</p>
   </section>
 </main>
 <script>
@@ -267,7 +268,8 @@
   // ---------- shared identifiers (illustrative values, real shapes) ----------
   const ID = {
     requestId: 'req-7f3a21', manifestDigest: 'sha256:9c1e…b7', planId: 'plan-02b4', planDigest: 'sha256:5a7d…e3',
-    dec1: 'dec-1a90', dec2: 'dec-2b17', policyRevision: 'rev-20261101-3', configurationVersion: 7,
+    dec1: 'dec-1a90', dec2: 'dec-2b17', dec3: 'dec-3c44', policyRevision: 'rev-20261101-3', configurationVersion: 7,
+    stateToken: 'st-41c9', nextStateToken: 'st-58e2', fencingToken: 12, authorization: 'auth-90d1',
   };
 
   // ---------- step helpers ----------
@@ -286,53 +288,61 @@
     fields: { requestId: ID.requestId, manifestDigest: ID.manifestDigest, 'Idempotency-Key': 'ci-run-5521', ...fields },
   });
   const stage1 = (extra = {}) => opa('governance', 'opa', 'stage REQUEST', {
-    detail: 'POST /v1/data/governance/core/decision?provenance=true with input {stage, principal, team, environment, manifest, configuration, exceptions}. Timeouts and bounded retries apply.',
+    detail: 'POST /v1/data/governance/core/evaluation, OPA input contract 4.0, in two passes: first the findings (violations), then the final decision once Governance has attached the grants that may lift them. Timeouts and bounded retries apply.',
     fields: { stage: 'REQUEST', configurationVersion: ID.configurationVersion }, ...extra,
   });
   const allow1 = (extra = {}) => opa('opa', 'governance', 'ALLOW', {
     tone: 'ok',
-    detail: 'No violation and no approval requirement. The provenance revision equals the ACTIVE bundle revision and the Java aggregate agrees with decision.rego, so the decision stands.',
+    detail: 'No finding blocks and no approval is open. The revision OPA reports for every bundle equals the active release and the result is coherent, so the decision stands.',
     fields: { decisionId: ID.dec1, policyRevision: ID.policyRevision, type: 'ALLOW' }, ...extra,
   });
   const accepted = (extra = {}) => http('governance', 'client', '202 Accepted', {
     tone: 'ok', status: 'SUBMITTED',
-    detail: 'One DB transaction writes the status transition, its request_status_history row, the decision and the outbox row for SUBMIT_MANIFEST.',
-    fields: { status: 'SUBMITTED' }, ...extra,
+    detail: 'One DB transaction writes the status transition, its request_status_history row, the decision and the outbox row for SUBMIT_MANIFEST. The request takes the team execution slot, or queues behind the request that holds it (WAITING_FOR_TEAM_SLOT).',
+    fields: { status: 'SUBMITTED', teamFencingToken: ID.fencingToken }, ...extra,
   });
   const submitCmd = () => cmd('governance', 'kafka', 'requests.manifest · SUBMIT_MANIFEST', {
     detail: 'The outbox relay publishes with an idempotent producer, keyed by teamId. The command carries requestId, teamId, repositoryId, environment and the manifest payload.',
-    fields: { commandId: 'cmd-31c0', key: 'team-a' },
+    fields: { commandId: 'cmd-31c0', key: 'team-a', contractVersion: 2 },
   });
   const consumeSubmit = () => cmd('kafka', 'orchestrator', 'consume SUBMIT_MANIFEST', {
-    detail: 'The Orchestrator re-keys to teamId|repoId|environment and diffs the desired manifest against its confirmed state.',
+    detail: 'The Orchestrator re-keys to teamId|repoId|environment and compares the desired manifest with its confirmed state.',
   });
-  const planProposed = (sv = 41) => evt('orchestrator', 'kafka', 'response.manifest · PLAN_PROPOSED', {
-    fields: { eventId: 'evt-8d2f', planId: ID.planId, planDigest: ID.planDigest, stateVersion: sv },
+  const planProposed = () => evt('orchestrator', 'kafka', 'response.manifest · PLAN_PROPOSED', {
+    detail: 'The plan is a list of actions (a verb CREATE, UPDATE or DELETE plus a payload) and, separately, facts: usage before and after, ownership, principals.',
+    fields: { eventId: 'evt-8d2f', planId: ID.planId, planDigest: ID.planDigest, stateToken: ID.stateToken, validUntil: '+15 min' },
   });
   const consumePlan = () => evt('kafka', 'governance', 'consume PLAN_PROPOSED', {
     status: 'PLAN_PROPOSED',
-    detail: 'The inbox keyed by eventId drops duplicates and records out-of-order events as IGNORED. Governance recomputes planDigest and rejects a mismatch.',
+    detail: 'The inbox keyed by eventId drops duplicates and records out-of-order events as IGNORED. Governance recomputes planDigest and refuses a mismatch (PLAN_INTEGRITY_FAILED) or an action without a resource type (PLAN_CONTRACT_VIOLATION).',
   });
   const stage2 = (extra = {}) => opa('governance', 'opa', 'stage ACTION_PLAN', {
-    detail: 'Same decision endpoint, now with the full action list and plan metadata as input. Exceptions are re-resolved against the plan’s actions.',
+    detail: 'Same evaluation endpoint, now with the action list and the facts of the plan as input. Quotas and ownership are decided here, from the usage the Orchestrator reports. Exceptions are resolved again against the plan’s actions.',
     fields: { stage: 'ACTION_PLAN' }, ...extra,
   });
   const authorize = () => cmd('governance', 'kafka', 'requests.manifest · AUTHORIZE_PLAN', {
     status: 'PLAN_AUTHORIZED',
-    detail: 'Again through the outbox, in the same transaction as the transition. The command binds decisionId, planId and planDigest.',
-    fields: { decisionId: ID.dec2, planId: ID.planId, planDigest: ID.planDigest },
+    detail: 'Under the team lock Governance checks again that every grant it used is still active, writes one execution_authorization row (the ledger: at most one live authorization per plan) and sends the command through the outbox in the same transaction.',
+    fields: { planId: ID.planId, planDigest: ID.planDigest, expectedStateToken: ID.stateToken, teamFencingToken: ID.fencingToken, authorizationReference: ID.authorization },
   });
   const consumeAuthorize = () => cmd('kafka', 'orchestrator', 'consume AUTHORIZE_PLAN', {
-    detail: 'The Orchestrator verifies decisionId + planId + planDigest + stateVersion against its pending plan. A duplicate AUTHORIZE_PLAN is a no-op.',
+    detail: 'The Orchestrator checks planId, planDigest, the plan’s expiry, the state token and the fencing token against its pending plan. A duplicate AUTHORIZE_PLAN is a no-op; a stale one is answered with PLAN_STALE (STATE_CHANGED, PLAN_EXPIRED or FENCED).',
+  });
+  const started = () => evt('orchestrator', 'kafka', 'response.manifest · EXECUTION_STARTED', {
+    detail: 'The execute command was accepted once; the actions are being dispatched.', fields: { executeCommandId: 'cmd-77aa', actionCount: 3 },
+  });
+  const consumeStarted = () => evt('kafka', 'governance', 'consume EXECUTION_STARTED', {
+    status: 'EXECUTING',
+    detail: 'The authorization is acknowledged. If this acknowledgement or the outcome does not arrive in time, the request goes to RECOVERY_REQUIRED: the slot is kept and GET_PLAN_STATUS is polled. The command is never sent twice.',
   });
   const release = () => other('orchestrator', 'processor', 'teams.changes · Actions', {
     detail: 'Only now are Actions released on the existing teams.changes topic; the Processor applies them to the cluster.',
   });
   const results = () => other('processor', 'orchestrator', 'request.status · results', {
-    detail: 'The Orchestrator reconciles the results and bumps the confirmed stateVersion.', fields: { stateVersion: 42 },
+    detail: 'The Orchestrator reconciles the results into its confirmed state, which gets a new state token.', fields: { resultingStateToken: ID.nextStateToken },
   });
-  const completedEvt = () => evt('orchestrator', 'kafka', 'response.manifest · MANIFEST_COMPLETED', { fields: { planId: ID.planId, stateVersion: 42 } });
-  const consumeCompleted = () => evt('kafka', 'governance', 'consume MANIFEST_COMPLETED', { tone: 'ok', status: 'COMPLETED', detail: 'Terminal state. MANIFEST_FAILED would end in FAILED instead.' });
+  const completedEvt = () => evt('orchestrator', 'kafka', 'response.manifest · MANIFEST_COMPLETED', { fields: { planId: ID.planId, resultingStateToken: ID.nextStateToken } });
+  const consumeCompleted = () => evt('kafka', 'governance', 'consume MANIFEST_COMPLETED', { tone: 'ok', status: 'COMPLETED', detail: 'Terminal state: the authorization is closed and the team slot is released for the next request of the team. MANIFEST_FAILED would end in FAILED instead, with one result per action.' });
   const poll = () => http('client', 'governance', 'GET /api/v1/requests/' + ID.requestId, {
     detail: 'Also /decisions and /plan. Readable by the requester, team members, approvers, auditors and admins.', fields: { status: 'COMPLETED' },
   });
@@ -345,89 +355,101 @@
       steps: [
         submit(), stage1(), allow1(), accepted(), submitCmd(), consumeSubmit(),
         internal('orchestrator', 'diff → immutable plan', {
-          detail: 'planDigest = SHA-256(sorted actions + manifestDigest + stateVersion). The plan is kept as pending next to the confirmed state.',
-          fields: { planId: ID.planId, planDigest: ID.planDigest, stateVersion: 41 },
+          detail: 'planDigest covers every action (id, verb, resource type and key, exact payload, dependencies), the manifest digest and the state token. The plan is kept as pending next to the confirmed state and expires after 15 minutes.',
+          fields: { planId: ID.planId, planDigest: ID.planDigest, stateToken: ID.stateToken },
         }),
         planProposed(), consumePlan(), stage2({ fields: { stage: 'ACTION_PLAN', actions: 3 } }),
         opa('opa', 'governance', 'ALLOW', { tone: 'ok', fields: { decisionId: ID.dec2, policyRevision: ID.policyRevision, type: 'ALLOW' } }),
-        authorize(), consumeAuthorize(), release(), results(), completedEvt(), consumeCompleted(), poll(),
+        authorize(), consumeAuthorize(), started(), consumeStarted(), release(), results(), completedEvt(), consumeCompleted(), poll(),
       ],
     },
     {
-      key: 'deny', name: 'Stage 1 hard deny',
-      intro: 'The manifest grants an administrative role. RBAC_ADMIN_ROLE_FORBIDDEN is a HARD_DENY: no exception, no approval, and nothing ever reaches Kafka.',
+      key: 'deny', name: 'Refused at stage 1',
+      intro: 'The manifest asks for a topic outside the team’s prefix. AUTHORIZED_PREFIX_REQUIRED refuses it at once, with a reason the team can read, and nothing ever reaches Kafka.',
       steps: [
-        submit('The manifest’s rbac section binds a principal to an administrative role listed in rbac.forbiddenRoles.'),
+        submit('team-a asks for topic billing.invoices in development. The team’s authorised prefix is team-a.', { topic: 'billing.invoices' }),
         stage1(),
-        opa('opa', 'governance', 'DENY · RBAC_ADMIN_ROLE_FORBIDDEN', {
+        opa('opa', 'governance', 'DENY · AUTHORIZED_PREFIX_REQUIRED', {
           tone: 'deny',
-          detail: 'Severity HARD_DENY. Precedence is HARD_DENY > DENY > REQUIRE_APPROVAL > ALLOW. Not bypassable: exceptions are ignored and no approval can go around it.',
-          fields: { decisionId: ID.dec1, severity: 'HARD_DENY', bypassable: 'false', policyRevision: ID.policyRevision },
+          detail: 'topic \'billing.invoices\' must start with an authorised prefix of team \'team-a\'. The finding accepts an exception, and none applies.',
+          fields: { decisionId: ID.dec1, policyId: 'AUTHORIZED_PREFIX_REQUIRED', bypassable: 'true', policyRevision: ID.policyRevision },
         }),
         internal('governance', 'decision recorded, nothing published', {
           tone: 'deny', status: 'STAGE1_DENIED',
           detail: 'Terminal state. No outbox row is written, so the Orchestrator never hears about the request.',
         }),
         http('governance', 'client', '422 Unprocessable Entity', {
-          tone: 'deny', detail: 'The body lists the violations with policyId, severity and the offending resource.', fields: { violations: 1 },
+          tone: 'deny', detail: 'The body lists the violations with policyId, message, severity and whether an exception can lift them.', fields: { violations: 1 },
         }),
+        note('A hard deny is refused the same way but accepts no grant at all. RBAC_ADMIN_ROLE_FORBIDDEN (a manifest granting CloudClusterAdmin) cannot be lifted by an exception or by an approval.'),
       ],
     },
     {
       key: 'exception', name: 'Scoped exception',
-      intro: 'A topic asks for more partitions than the limit, but an admin created a scoped exception for this team and resource pattern. The violation fires and is exempted.',
+      intro: 'The same manifest again, after an admin created an exception for this team, this policy and the names billing.*, with an expiry. The finding still fires and is lifted.',
       steps: [
-        submit('Topic team-a.orders asks for 96 partitions; limits.maxPartitionsPerTopic is 48 in development.', { topic: 'team-a.orders', partitions: 96 }),
-        internal('governance', 'resolve scoped exceptions', {
-          detail: 'Candidates valid right now for (principal, team, environment): exc-d3491655 for MAX_PARTITIONS_PER_TOPIC, resourcePattern team-a.*, actionTypes [CREATE_TOPIC], expiring in 7 days.',
-          fields: { exceptionId: 'exc-d3491655', policyId: 'MAX_PARTITIONS_PER_TOPIC', resourcePattern: 'team-a.*' },
+        submit('team-a asks again for topic billing.invoices in development.', { topic: 'billing.invoices' }),
+        stage1({ label: 'stage REQUEST · findings', fields: { stage: 'REQUEST', pass: 'violations' } }),
+        internal('governance', 'resolve the grants that match', {
+          detail: 'Active, unexpired exceptions whose scope matches the finding: exc-d3491655 for AUTHORIZED_PREFIX_REQUIRED, team team-a, environment development, resources billing.*, expiring in 7 days.',
+          fields: { exceptionId: 'exc-d3491655', policyId: 'AUTHORIZED_PREFIX_REQUIRED', resourcePattern: 'billing.*' },
         }),
-        stage1({ label: 'stage REQUEST + input.exceptions', fields: { stage: 'REQUEST', exceptions: 1 } }),
-        opa('opa', 'governance', 'ALLOW (1 violation exempted)', {
+        opa('governance', 'opa', 'stage REQUEST · decision + grants', {
+          detail: 'Second pass of the same evaluation, with the candidate grants in the input. OPA checks the scope of each one itself.',
+          fields: { stage: 'REQUEST', pass: 'decision', exceptions: 1 },
+        }),
+        opa('opa', 'governance', 'ALLOW (1 finding exempted)', {
           tone: 'ok',
-          detail: 'MAX_PARTITIONS_PER_TOPIC matches but is bypassable; OPA checks the exception’s resource glob and action scope, so the violation does not count. Only exceptions Governance itself resolved are honoured.',
-          fields: { decisionId: ID.dec1, matchedPolicies: 'MAX_PARTITIONS_PER_TOPIC', appliedExceptions: 'exc-d3491655' },
+          detail: 'AUTHORIZED_PREFIX_REQUIRED matches and accepts an exception; the exception’s scope covers the resource, so the finding’s disposition is EXEMPTED and it no longer blocks.',
+          fields: { decisionId: ID.dec1, matchedPolicies: 'AUTHORIZED_PREFIX_REQUIRED', appliedExceptions: 'exc-d3491655' },
         }),
         accepted({ detail: 'The decision stores appliedExceptions and the audit log links the request to the exception.' }),
         submitCmd(),
-        note('From here the flow is the happy path. Stage 2 re-resolves exceptions against the plan’s actions; a revoked or expired exception no longer counts.'),
+        note('From here the flow is the happy path. Stage 2 resolves exceptions again against the plan’s actions, and just before authorising Governance checks that every grant it used is still active: a revoked or expired exception no longer counts.'),
       ],
     },
     {
       key: 'approval', name: 'Stage 2 approval',
-      intro: 'Deleting a production topic needs approval. The plan reveals the deletion, two approvers decide, and Governance revalidates before it authorises.',
+      intro: 'Deleting a production topic needs a human. The plan reveals the deletion, an approver decides, and the policies are evaluated again with the approval as evidence before anything is authorised.',
       steps: [
-        submit('The manifest removes topic team-a.legacy-events in production.', { environment: 'production' }),
+        submit('The manifest of payments-service in production no longer lists topic team-a.payments.settled.', { environment: 'production' }),
         stage1(),
-        allow1({ detail: 'Nothing to object to at manifest level: the deletion only appears once the Orchestrator diffs against confirmed state.' }),
+        allow1({ detail: 'Nothing to object to at manifest level: the deletion only appears once the Orchestrator compares the manifest with its confirmed state.' }),
         accepted(), submitCmd(),
-        internal('orchestrator', 'diff → plan with DELETE_TOPIC', {
-          fields: { planId: ID.planId, planDigest: ID.planDigest, stateVersion: 41, actions: 'DELETE_TOPIC team-a.legacy-events' },
+        internal('orchestrator', 'diff → plan with DELETE TOPIC', {
+          fields: { planId: ID.planId, planDigest: ID.planDigest, stateToken: ID.stateToken, actions: 'DELETE TOPIC team-a.payments.settled' },
         }),
         planProposed(), consumePlan(), stage2(),
         opa('opa', 'governance', 'REQUIRE_APPROVAL · PROD_TOPIC_DELETE_REQUIRES_APPROVAL', {
           tone: 'approval',
-          detail: 'approvals.productionTopicDeletion is on for this environment. Approval requirements are never bypassable.',
+          detail: 'deleting topic \'team-a.payments.settled\' in production requires approval. The requirement names the eligible groups, the quorum, whether the requester may approve, the expiry and the exact plan digest.',
           fields: { decisionId: ID.dec2, approvalRequirements: 'PROD_TOPIC_DELETE_REQUIRES_APPROVAL' },
         }),
-        internal('governance', 'open approval bound to planDigest', {
+        internal('governance', 'open approval case bound to planDigest', {
           tone: 'approval', status: 'PENDING_APPROVAL_STAGE2',
-          detail: 'Approver roles, quorum, separation of duties and TTL come from the active approval configuration. Nothing is published; no Kafka thread waits for a human.',
-          fields: { approvalId: 'apr-5e60', quorum: 2, ttlHours: 72 },
+          detail: 'A Flowable process carries the case and its deadline. Nothing is published, no Kafka thread waits for a human, and the team slot is given back while the request waits.',
+          fields: { approvalId: 'apr-5e60', eligibleGroups: 'governance-approver', quorum: 1, ttlHours: 72 },
+        }),
+        http('client', 'governance', 'POST /api/v1/approvals/apr-5e60/decisions', {
+          tone: 'deny', detail: 'The requester tries to approve their own request. Without the approver role the answer is 403; with it, separation of duties still refuses the vote (409).',
+          fields: { verdict: 'APPROVE', answer: '403 / 409' },
         }),
         http('approver', 'governance', 'POST /api/v1/approvals/apr-5e60/decisions', {
-          detail: 'approver-1 approves. Decisions are idempotent per approver, and the requester cannot approve their own request.',
-          fields: { decision: 'APPROVE', approvals: '1 / 2' },
+          tone: 'ok', detail: 'approver-1 approves: quorum reached. Votes are idempotent per approver, and the digest the approver reviewed must be the digest of the case.',
+          fields: { verdict: 'APPROVE', approvals: '1 / 1' },
         }),
-        http('approver', 'governance', 'POST /api/v1/approvals/apr-5e60/decisions', {
-          tone: 'ok', detail: 'approver-2 approves: quorum reached.', fields: { decision: 'APPROVE', approvals: '2 / 2' },
+        internal('governance', 'store approval evidence', {
+          detail: 'The vote does not release the plan. Governance stores an APPROVAL_EVIDENCE artifact and queues a REVALIDATE_APPROVAL work item; the request takes the team slot again.',
+          fields: { artifact: 'APPROVAL_EVIDENCE', work: 'REVALIDATE_APPROVAL' },
         }),
-        internal('governance', 'revalidate before release', {
-          detail: 'Policies and exceptions are evaluated again, the plan digest must still match, and the plan’s stateVersion must equal the latest confirmed one. A mismatch ends in STALE_PLAN and a REJECT_PLAN command.',
-          fields: { planDigest: 'match', stateVersion: '41 = 41' },
+        stage2({ label: 'stage ACTION_PLAN + approval evidence', fields: { stage: 'ACTION_PLAN', approvalEvidence: 'apr-5e60' } }),
+        opa('opa', 'governance', 'ALLOW (approval satisfied)', {
+          tone: 'ok',
+          detail: 'The same rule fires again; the evidence matches its requirement and the plan digest, so the finding’s disposition is APPROVAL_SATISFIED. A new DENY would end the request; a requirement still open would start another round.',
+          fields: { decisionId: ID.dec3, disposition: 'APPROVAL_SATISFIED' },
         }),
-        authorize(), consumeAuthorize(), release(), results(), completedEvt(), consumeCompleted(),
-        note('If the TTL runs out first, ApprovalExpiryJob closes the approval (APPROVAL_EXPIRED) and sends REJECT_PLAN so the Orchestrator drops the pending plan.'),
+        authorize(), consumeAuthorize(), started(), consumeStarted(), release(), results(), completedEvt(), consumeCompleted(),
+        note('A rejection ends the request as PLAN_REJECTED and sends REJECT_PLAN. If the deadline passes first the request ends as APPROVAL_EXPIRED and the Orchestrator drops the pending plan the same way.'),
       ],
     },
     {
@@ -438,15 +460,15 @@
         stage1({ tone: 'error', label: 'stage REQUEST (timeout)', detail: 'Connection timeout. Transient errors are retried a bounded number of times with backoff.' }),
         opa('opa', 'governance', 'no decision', {
           tone: 'error', dashed: true,
-          detail: 'The decision type becomes ERROR. The same happens when OPA answers but its provenance revision differs from the ACTIVE bundle, or when the Java aggregate disagrees with decision.rego.',
+          detail: 'The decision type becomes ERROR. The same happens when OPA answers but a bundle revision differs from the active release, when a bundle is missing, or when the result breaks the contract.',
           fields: { type: 'ERROR' },
         }),
         internal('governance', 'fail closed', {
           tone: 'error', status: 'EVALUATION_ERROR',
-          detail: 'Nothing is published. The request stays retryable: a later evaluation can still move it to SUBMITTED, STAGE1_DENIED or PENDING_APPROVAL_STAGE1.',
+          detail: 'Nothing is published. The evaluation is retried in the background: a later attempt can still move the request to SUBMITTED, STAGE1_DENIED or PENDING_APPROVAL_STAGE1. When the retry budget runs out the request ends FAILED with POLICY_EVALUATION_UNAVAILABLE.',
         }),
         http('governance', 'client', '503 Service Unavailable', {
-          tone: 'error', detail: 'The health endpoint reports the opa indicator as DOWN. Operators: see the runbook’s failure modes and OPA revision diagnostics.',
+          tone: 'error', detail: 'The answer carries Retry-After. The health endpoint reports the opa indicator as DOWN. Operators: see the runbook’s failure modes and OPA revision diagnostics.',
           fields: { health: '/actuator/health → opa DOWN' },
         }),
       ],
@@ -454,8 +476,8 @@
   ];
 
   // Status names and which are terminal: copied from RequestStatus.java.
-  const TERMINAL = new Set(['STAGE1_DENIED', 'PLAN_REJECTED', 'APPROVAL_EXPIRED', 'STALE_PLAN', 'REJECTED_BY_ORCHESTRATOR', 'COMPLETED', 'FAILED']);
-  const STATUS_TONE = { COMPLETED: 'ok', SUBMITTED: 'info', PLAN_PROPOSED: 'info', PLAN_AUTHORIZED: 'info', RECEIVED: 'info', STAGE1_DENIED: 'deny', PLAN_REJECTED: 'deny', FAILED: 'deny', REJECTED_BY_ORCHESTRATOR: 'deny', STALE_PLAN: 'deny', EVALUATION_ERROR: 'error', PENDING_APPROVAL_STAGE1: 'approval', PENDING_APPROVAL_STAGE2: 'approval', APPROVAL_EXPIRED: 'approval' };
+  const TERMINAL = new Set(['STAGE1_DENIED', 'PLAN_REJECTED', 'APPROVAL_EXPIRED', 'STALE_PLAN', 'REJECTED_BY_ORCHESTRATOR', 'COMPLETED', 'FAILED', 'DRY_RUN_COMPLETED', 'CANCELLED']);
+  const STATUS_TONE = { COMPLETED: 'ok', SUBMITTED: 'info', PLAN_PROPOSED: 'info', PLAN_AUTHORIZED: 'info', EXECUTING: 'info', RECOVERY_REQUIRED: 'error', DRY_RUN_COMPLETED: 'ok', CANCELLED: 'deny', RECEIVED: 'info', STAGE1_DENIED: 'deny', PLAN_REJECTED: 'deny', FAILED: 'deny', REJECTED_BY_ORCHESTRATOR: 'deny', STALE_PLAN: 'deny', EVALUATION_ERROR: 'error', PENDING_APPROVAL_STAGE1: 'approval', PENDING_APPROVAL_STAGE2: 'approval', APPROVAL_EXPIRED: 'approval' };
 
   // ---------- state ----------
   const state = { scenario: SCENARIOS[0], index: -1, playing: false, speed: 1, timer: null, view: 'sequence', selected: null };
@@ -670,38 +692,38 @@
       items: ['Security headers and CSP, long cache for hashed assets', 'Health at /healthz', 'No CORS on Governance is needed'],
       code: 'admin-ui/nginx/default.conf.template' },
     governance: { x: 416, y: 46, w: 270, h: 284, title: 'governance', sub: 'Spring Boot 4 · WebFlux · JWT resource server', kind: 'Service',
-      lines: ['REST API: manifests · requests · approvals · admin', 'Stage 1 + stage 2 evaluation through OPA', 'RequestLifecycle + request_status_history', 'Approvals: quorum, SoD, TTL, revalidation', 'Outbox relay → requests.manifest', 'Inbox + dead letters ← response.manifest', 'Policy releases, configuration, exceptions, teams', 'Bundle server (local mode) · audit log · metrics'],
+      lines: ['REST API: manifests · requests · approvals · admin', 'Stage 1 + stage 2 evaluation through OPA', 'RequestLifecycle + request_status_history', 'Approvals: quorum, SoD, TTL, revalidation', 'Team slot + execution authorization ledger', 'Outbox relay → requests.manifest', 'Inbox + dead letters ← response.manifest', 'Policy releases, configuration, exceptions, teams', 'Bundle server (local mode) · audit log · metrics'],
       desc: 'The single governance application (ADR 0001). It owns the request lifecycle, asks OPA for every decision, publishes commands through a transactional outbox and consumes the Orchestrator’s events through an inbox. JDBC runs on a dedicated blocking scheduler (ADR 0003).',
-      items: ['Fails closed: OPA unreachable, bundle revision mismatch, ready == false or Java/Rego disagreement all yield ERROR and 503', 'Local mode serves the six active bundles to OPA at /internal/opa/bundles/{name}; release mode reads the expected release from the mounted release file and answers 409 POLICY_SOURCE_IS_GIT to upload, activate and rollback', 'Every state change and admin action is audited'],
+      items: ['Fails closed: OPA unreachable, bundle revision mismatch, ready == false or a result that breaks the contract all yield ERROR and 503', 'Local mode serves the six active bundles to OPA at /internal/opa/bundles/{name}; release mode reads the expected release from the mounted release file and answers 409 POLICY_SOURCE_IS_GIT to upload, activate and rollback', 'Every state change and admin action is audited'],
       code: 'governance/src/main/java/com/itland/governance' },
-    postgres: { x: 416, y: 370, w: 270, h: 246, title: 'postgres', sub: 'Flyway migrations · 15 tables', kind: 'Database',
-      lines: ['#requests', 'governance_request · request_status_history', 'governance_decision · proposed_plan', 'repository_state', '#approvals', 'approval_request · approval_decision', 'approval_configuration', '#policy', 'policy_configuration · policy_bundle_version', 'policy_exception', '#messaging', 'kafka_outbox · kafka_inbox', 'kafka_dead_letter', '#audit', 'audit_event'],
+    postgres: { x: 416, y: 370, w: 270, h: 246, title: 'postgres', sub: 'Flyway migrations', kind: 'Database',
+      lines: ['#requests', 'governance_request · request_status_history', 'governance_decision · request_plan', 'policy_evaluation · policy_finding', 'execution_authorization · team_execution_slot', '#approvals', 'approval_case · approval_action', '#policy', 'policy_configuration · policy_release', 'policy_exception · resource_exemption', '#messaging', 'kafka_outbox · kafka_inbox', 'kafka_dead_letter', '#audit', 'audit_event'],
       desc: 'System of record for Governance. A status transition, its history row, the decision and the outbox row are written in one transaction; governance_request.version gives optimistic locking.',
-      items: ['requests: governance_request, request_status_history, governance_decision, proposed_plan, repository_state (latest confirmed stateVersion)', 'approvals: approval_request, approval_decision, approval_configuration', 'policy: policy_configuration, policy_bundle_version (bundle bytes + test report), policy_exception', 'messaging: kafka_outbox, kafka_inbox, kafka_dead_letter', 'audit: audit_event'],
+      items: ['requests: governance_request, request_status_history, governance_decision, request_plan, proposed_plan, request_artifact (submission, plan, evaluation context, results, approval evidence)', 'evaluations: policy_evaluation, policy_finding (one row per finding with its disposition and the grant that applied), shadow_finding', 'execution: execution_authorization (the ledger, at most one live row per plan), team_execution_slot, team_slot_waiter', 'approvals: approval_case, approval_action, approval_configuration, plus Flowable’s own ACT_* tables', 'policy: policy_configuration, policy_bundle_version (bundle bytes + test report), policy_release, policy_exception, resource_exemption', 'teams: team_governance_config, team_authorized_prefix, quota_definition, team_quota_override', 'messaging: kafka_outbox, kafka_inbox, kafka_dead_letter', 'audit: audit_event'],
       code: 'governance/src/main/resources/db/migration/' },
     opa: { x: 726, y: 46, w: 150, h: 120, title: 'opa', sub: 'Compose service · pod sidecar', kind: 'Policy engine',
-      lines: ['data.governance.core.decision', 'six bundles: core · manifests · naming', 'quotas · resources · changes'],
-      desc: 'Runs six Rego v1 bundles built from policies/bundles, one per root governance/<name>. Core composes the others into one decision. Governance calls the decision document with the full input and checks that the revision OPA reports for every bundle equals the expected release. Locally it is a Compose service polling Governance; on OpenShift it is a sidecar in the Governance pod (Data API on 127.0.0.1:8181, health and metrics on 8282) that pulls the pinned, signed revisions from Artifactory.',
-      items: ['Decision precedence HARD_DENY > DENY > REQUIRE_APPROVAL > ALLOW', 'Every bundle publishes its catalogue entries (policy id, severity, bypassable) and core merges them for the admin console', 'Local mode: a bundle OPA does not adopt within 90 s is marked FAILED and the previous one restored. Release mode: a pod is ready only when all six pinned revisions are active and verified; rollback is Workflow E'],
+      lines: ['data.governance.core.evaluation', 'six bundles: core · manifests · naming', 'quotas · resources · changes'],
+      desc: 'Runs six Rego v1 bundles built from policies/bundles, one per root governance/<name>. Core composes the others into one decision. Governance calls the evaluation document with the full input (contract 4.0), once for the findings and once for the final decision, and checks that the revision OPA reports for every bundle equals the expected release. Locally it is a Compose service polling Governance; on OpenShift it is a sidecar in the Governance pod (Data API on 127.0.0.1:8181, health and metrics on 8282) that pulls the pinned, signed revisions from Artifactory.',
+      items: ['DENY when incomplete or a finding blocks, else REQUIRE_APPROVAL when an approval is open, else ALLOW', 'Every bundle publishes its catalogue entries (policy id, severity, bypassable) and core merges them for the admin console', 'Local mode: a bundle OPA does not adopt within 90 s is marked FAILED and the previous one restored. Release mode: a pod is ready only when all six pinned revisions are active and verified; rollback is Workflow E'],
       code: 'policies/bundles/core/core.rego · deploy/helm/governance/templates/_helpers.tpl (sidecar config)' },
     't-requests': { topic: true, x: 734, y: 216, w: 134, h: 52, title: 'requests.manifest', sub: 'commands · key teamId', kind: 'Kafka topic',
-      desc: 'Governance → Orchestrator. ManifestCommand (Avro): SUBMIT_MANIFEST, AUTHORIZE_PLAN, REJECT_PLAN. Published by the outbox relay with an idempotent producer.',
-      items: ['Carries requestId, teamId, repositoryId, environment and, after stage 2, planId, planDigest, decisionId', 'Same partition count as teams.repo.manifest so the Orchestrator can co-locate state'],
+      desc: 'Governance → Orchestrator. ManifestCommand (Avro): SUBMIT_MANIFEST, AUTHORIZE_PLAN, REJECT_PLAN, GET_PLAN_STATUS, REGISTER_TEAM. Published by the outbox relay with an idempotent producer.',
+      items: ['Carries requestId, teamId, repositoryId, environment and, after stage 2, planId, planDigest, expectedStateToken, teamFencingToken and authorizationReference', 'Same partition count as teams.repo.manifest so the Orchestrator can co-locate state'],
       code: 'contracts/src/main/avro/ManifestCommand.avsc' },
     't-response': { topic: true, x: 734, y: 284, w: 134, h: 52, title: 'response.manifest', sub: 'events · key teamId', kind: 'Kafka topic',
-      desc: 'Orchestrator → Governance. ManifestEvent (Avro): PLAN_PROPOSED, MANIFEST_COMPLETED, MANIFEST_FAILED, MANIFEST_REJECTED. Consumed with manual commits into the inbox keyed by eventId.',
-      items: ['PLAN_PROPOSED carries planId, planDigest and stateVersion; Governance recomputes the digest', 'Duplicates ignored, out-of-order events recorded as IGNORED, exhausted retries dead-lettered'],
+      desc: 'Orchestrator → Governance. ManifestEvent (Avro): PLAN_PROPOSED, EXECUTION_STARTED, PLAN_STALE, MANIFEST_COMPLETED, MANIFEST_FAILED, MANIFEST_REJECTED, PLAN_STATUS, TEAM_REGISTERED. Consumed with manual commits into the inbox keyed by eventId.',
+      items: ['PLAN_PROPOSED carries planId, planDigest, stateToken, validUntil, the actions and the facts; Governance recomputes the digest', 'Duplicates ignored, out-of-order events recorded as IGNORED, exhausted retries dead-lettered'],
       code: 'contracts/src/main/avro/ManifestEvent.avsc' },
     't-repo': { topic: true, x: 734, y: 352, w: 134, h: 52, title: 'teams.repo.manifest', sub: 'confirmed state', kind: 'Kafka topic',
-      desc: 'Existing topic. The Orchestrator keeps the confirmed state (RepoConfirmed) per team, repository and environment here; stateVersion is incremented on every reconcile and is what makes stale plans detectable.',
-      items: ['Additive fields only: RepoConfirmed.stateVersion and environment', 'Must have the same partition count as requests.manifest'],
+      desc: 'Existing topic. The Orchestrator keeps the confirmed state (RepoConfirmed) per team, repository and environment here. Governance also reads the usage of a team from it. The state token changes on every reconcile and is what makes stale plans detectable.',
+      items: ['Additive fields only on the existing record', 'Must have the same partition count as requests.manifest'],
       code: 'docs/kafka-contract.md' },
     't-changes': { topic: true, x: 734, y: 420, w: 134, h: 52, title: 'teams.changes', sub: 'Actions to apply', kind: 'Kafka topic',
-      desc: 'Existing topic. The Orchestrator releases the authorised plan’s Actions here, and only after verifying decisionId, planId, planDigest and stateVersion. The Processor applies them to the cluster.',
+      desc: 'Existing topic. The Orchestrator releases the authorised plan’s Actions here, and only after checking planId, planDigest, the state token and the fencing token. The Processor applies them to the cluster.',
       items: ['EndOfBatch now carries requestId, planId, teamId, repoId and environment'],
       code: 'docs/kafka-contract.md' },
     't-status': { topic: true, x: 734, y: 488, w: 134, h: 52, title: 'request.status', sub: 'execution results', kind: 'Kafka topic',
-      desc: 'Existing topic. The Processor reports the result of each Action; the Orchestrator reconciles them, bumps stateVersion and then emits MANIFEST_COMPLETED or MANIFEST_FAILED.',
+      desc: 'Existing topic. The Processor reports the result of each Action; the Orchestrator reconciles them, issues a new state token and then emits MANIFEST_COMPLETED or MANIFEST_FAILED.',
       items: ['Unchanged contract'],
       code: 'docs/kafka-contract.md' },
     registry: { x: 734, y: 560, w: 134, h: 44, title: 'schema-registry', sub: 'Avro schemas', kind: 'Service',
@@ -709,9 +731,9 @@
       items: ['Governance: SCHEMA_REGISTRY_URL', 'Simulators use the same contracts module'],
       code: 'contracts/src/main/avro/' },
     orchestrator: { x: 916, y: 200, w: 268, h: 270, title: 'orchestrator-simulator', sub: 'stand-in for the real Orchestrator', kind: 'Service (simulator)',
-      lines: ['consumes requests.manifest commands', 'diffs desired vs confirmed state', 'immutable plan: planId · planDigest · stateVersion', 'publishes response.manifest events', 'checks decisionId · planId · digest · stateVersion', 'releases Actions to teams.changes', 'reconciles results → stateVersion + 1'],
+      lines: ['consumes requests.manifest commands', 'diffs desired vs confirmed state', 'immutable plan: planId · planDigest · stateToken', 'publishes response.manifest events', 'checks planId · digest · state token · fencing token', 'releases Actions to teams.changes', 'reconciles results → new state token'],
       desc: 'Mirrors what the real Orchestrator must add to join the handshake: re-key commands to teamId|repoId|environment, keep the pending plan next to the confirmed state, treat a duplicate AUTHORIZE_PLAN as a no-op, and drop plans on REJECT_PLAN.',
-      items: ['Never releases anything without a matching AUTHORIZE_PLAN', 'planDigest = SHA-256(sorted actions + manifestDigest + stateVersion)'],
+      items: ['Never releases anything without a matching AUTHORIZE_PLAN', 'planDigest = SHA-256 over the actions, the manifest digest and the state token (canonicalization version 2)'],
       code: 'orchestrator-simulator/' },
     processor: { x: 916, y: 545, w: 268, h: 70, title: 'processor-simulator', sub: 'applies Actions · reports results', kind: 'Service (simulator)',
       desc: 'Consumes Actions from teams.changes, applies them (here: simulated) and reports per-Action results on request.status.',
@@ -740,16 +762,16 @@
     { id: 'l-ui-api', from: 'adminui', to: 'governance', kind: 'http', label: '/api/* + bearer JWT', pts: [[376, 345], [396, 345], [396, 320], [416, 320]], desc: 'nginx forwards /api/* unchanged to Governance; the browser’s access token travels as Authorization: Bearer.' },
     { id: 'l-ui-oidc', from: 'adminui', to: 'oidc', kind: 'oidc', label: '/oidc/* proxy', pts: [[296, 320], [296, 110]], desc: 'Authorization code + PKCE from the browser, proxied with Host: mock-oidc. The proxy pins the Host header so the issuer in the minted token is exactly the one Governance validates.' },
     { id: 'l-jwks', from: 'governance', to: 'oidc', kind: 'oidc', label: 'JWKS', pts: [[416, 78], [376, 78]], desc: 'Governance fetches the signing keys from the issuer to validate every JWT.' },
-    { id: 'l-decision', from: 'governance', to: 'opa', kind: 'opa', label: 'decision', pts: [[686, 96], [726, 96]], desc: 'POST /v1/data/governance/core/decision?provenance=true, one call per stage. Timeouts, bounded retries, release check across all six bundles.' },
+    { id: 'l-decision', from: 'governance', to: 'opa', kind: 'opa', label: 'decision', pts: [[686, 96], [726, 96]], desc: 'POST /v1/data/governance/core/evaluation, two passes per stage (findings, then decision). Timeouts, bounded retries, release check across all six bundles.' },
     { id: 'l-bundle', from: 'opa', to: 'governance', kind: 'bundle', label: 'bundle poll (local)', pts: [[726, 136], [686, 136]], desc: 'Local mode (Compose, IT): GET /internal/opa/bundles/{name} for each of the six bundles; OPA polls the ACTIVE versions with a static bearer token, ETag / 304 when unchanged. In release mode this endpoint answers 404 and the sidecar pulls from Artifactory instead.' },
     { id: 'l-jdbc', from: 'governance', to: 'postgres', kind: 'jdbc', label: 'JDBC', pts: [[551, 330], [551, 370]], both: true, desc: 'All persistence. One transaction per transition: status, history, decision, outbox row.' },
     { id: 'l-produce-cmd', from: 'governance', to: 't-requests', kind: 'cmd', label: 'outbox', pts: [[686, 242], [734, 242]], desc: 'The outbox relay publishes claimed rows with an idempotent producer, keyed by teamId.' },
     { id: 'l-consume-evt', from: 't-response', to: 'governance', kind: 'evt', label: 'inbox', pts: [[734, 310], [686, 310]], desc: 'Manual commits; insertIfAbsent on eventId drops duplicates before any handler runs.' },
-    { id: 'l-orch-cmd', from: 't-requests', to: 'orchestrator', kind: 'cmd', label: 'consume', pts: [[868, 242], [916, 242]], desc: 'SUBMIT_MANIFEST starts a diff; AUTHORIZE_PLAN releases; REJECT_PLAN drops the pending plan.' },
-    { id: 'l-orch-evt', from: 'orchestrator', to: 't-response', kind: 'evt', label: 'produce', pts: [[916, 310], [868, 310]], desc: 'PLAN_PROPOSED after the diff, MANIFEST_COMPLETED or MANIFEST_FAILED after reconcile, MANIFEST_REJECTED when a request cannot be served.' },
-    { id: 'l-orch-repo', from: 'orchestrator', to: 't-repo', kind: 'other', label: 'state', pts: [[916, 378], [868, 378]], both: true, desc: 'Confirmed state per team, repository and environment with its stateVersion.' },
+    { id: 'l-orch-cmd', from: 't-requests', to: 'orchestrator', kind: 'cmd', label: 'consume', pts: [[868, 242], [916, 242]], desc: 'SUBMIT_MANIFEST starts a diff; AUTHORIZE_PLAN releases; REJECT_PLAN drops the pending plan; GET_PLAN_STATUS serves recovery.' },
+    { id: 'l-orch-evt', from: 'orchestrator', to: 't-response', kind: 'evt', label: 'produce', pts: [[916, 310], [868, 310]], desc: 'PLAN_PROPOSED after the diff, EXECUTION_STARTED once an authorised plan is accepted, PLAN_STALE when it is not, MANIFEST_COMPLETED or MANIFEST_FAILED after reconcile, MANIFEST_REJECTED when a request cannot be served.' },
+    { id: 'l-orch-repo', from: 'orchestrator', to: 't-repo', kind: 'other', label: 'state', pts: [[916, 378], [868, 378]], both: true, desc: 'Confirmed state per team, repository and environment.' },
     { id: 'l-orch-changes', from: 'orchestrator', to: 't-changes', kind: 'other', label: 'Actions', pts: [[916, 446], [868, 446]], desc: 'Released only after the authorisation check passes.' },
-    { id: 'l-orch-status', from: 't-status', to: 'orchestrator', kind: 'other', label: 'results', pts: [[868, 514], [940, 514], [940, 470]], desc: 'Reconciled into the confirmed state; stateVersion is incremented.' },
+    { id: 'l-orch-status', from: 't-status', to: 'orchestrator', kind: 'other', label: 'results', pts: [[868, 514], [940, 514], [940, 470]], desc: 'Reconciled into the confirmed state, which gets a new state token.' },
     { id: 'l-proc-changes', from: 't-changes', to: 'processor', kind: 'other', label: '', pts: [[868, 458], [906, 458], [906, 565], [916, 565]], desc: 'The Processor consumes Actions.' },
     { id: 'l-proc-status', from: 'processor', to: 't-status', kind: 'other', label: '', pts: [[916, 595], [892, 595], [892, 526], [868, 526]], desc: 'The Processor reports results.' },
     { id: 'l-publish', from: 'policies', to: 'artifactory', kind: 'bundle', label: 'B publish · C/D/E records', pts: [[126, 662], [126, 650], [620, 650], [620, 662]], desc: 'Workflow B uploads each changed bundle as <bundle>/<revision>/<revision>.tar.gz with its sha256 and signatures.json (HEAD pre-check: an existing path fails the run) and writes the candidate manifest under releases/candidates/. Workflows C, D and E add immutable promotion records, events and verified markers under releases/<env>/.' },

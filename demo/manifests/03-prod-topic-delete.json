@@ -1,0 +1,10 @@
+{
+  "teamId": "team-a",
+  "repositoryId": "payments-service",
+  "environment": "production",
+  "resources": {
+    "topics": [],
+    "rbac": [],
+    "identityPools": []
+  }
+}

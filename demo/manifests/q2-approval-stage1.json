@@ -1,0 +1,12 @@
+{
+  "teamId": "team-a",
+  "repositoryId": "access-service",
+  "environment": "production",
+  "resources": {
+    "topics": [],
+    "rbac": [
+      {"principal": "service-account-123", "role": "DeveloperManage", "resource": "topic:team-a.payments.settled"}
+    ],
+    "identityPools": []
+  }
+}

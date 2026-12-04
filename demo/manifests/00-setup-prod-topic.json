@@ -1,0 +1,12 @@
+{
+  "teamId": "team-a",
+  "repositoryId": "payments-service",
+  "environment": "production",
+  "resources": {
+    "topics": [
+      {"name": "team-a.payments.settled", "partitions": 6, "retentionMs": 604800000}
+    ],
+    "rbac": [],
+    "identityPools": []
+  }
+}
