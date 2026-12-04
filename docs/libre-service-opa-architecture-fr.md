@@ -78,10 +78,10 @@ Le **diff** est un calcul interne à Orchestrator. Le message `PLAN_PROPOSED` ne
 
 | Partie | Contenu |
 |---|---|
-| Plan exécutable (`actions[]`) | `actionId`, opération `CREATE` / `UPDATE` / `DELETE`, identité canonique de la ressource, payload exact, dépendances `dependsOn`, préconditions et ordre éventuel |
-| Contexte factuel (`facts`) | `actionFacts` indexé par `actionId` avec `before` confirmé et `after` effectif, propriétaires, principaux, usage confirmé/projeté/pic, token d'état et indicateurs de complétude |
+| Plan exécutable (`actions[]`) | `actionId`, opération `CREATE` / `UPDATE` / `DELETE`, identité canonique de la ressource, payload exact qui nomme le type de ressource (`resourceType`), dépendances `dependsOn`, préconditions et ordre éventuel |
+| Contexte factuel (`facts`) | Propriétaires, principaux, usage confirmé/projeté/pic, token d'état et indicateurs de complétude |
 
-Le payload UPDATE peut être partiel. Orchestrator fournit les valeurs effectives après application du patch : OPA ne doit pas prendre l'absence d'une propriété dans le patch pour une suppression. Pour CREATE, `before` vaut `null` ; pour DELETE, `after` vaut `null`. Une ressource inchangée ne génère aucune action, mais ses faits peuvent être nécessaires aux contrôles globaux. Un champ obligatoire absent ou une opération inconnue constitue une erreur bloquante, pas une absence de violation.
+Une action est un verbe (`CREATE`, `UPDATE`, `DELETE`) et un payload : aucun état `before` ou `after` de la ressource ne l'accompagne. Le payload nomme le type de ressource (`resourceType`) et porte ce que l'action fixe, sous forme de chaînes. Le payload UPDATE est partiel : OPA juge une mise à jour sur les propriétés qu'elle fixe et ne doit pas prendre l'absence d'une propriété dans le patch pour une suppression ni pour une valeur. Le nombre de partitions ajoutées par un plan se lit dans les faits d'usage (`executionPeak - before`). Une ressource inchangée ne génère aucune action, mais ses faits peuvent être nécessaires aux contrôles globaux. Un champ obligatoire absent ou une opération inconnue constitue une erreur bloquante, pas une absence de violation.
 
 Governance évalue le plan intégral, sans recalculer le diff, générer d'actions, ni retirer une action interdite. Seul Orchestrator conserve et transmet les actions exactes au Processor. Le digest couvre les paramètres, identités, dépendances et préconditions d'exécution. Une modification impose une nouvelle tentative de planification et une nouvelle décision. Les noms logiques de commandes sont `SUBMIT_MANIFEST` (PLAN) et `AUTHORIZE_PLAN` (EXECUTE), à mapper aux schémas Avro existants.
 
@@ -219,10 +219,9 @@ grant_kinds(action) := ["PRINCIPAL_EXCEPTION", "RESOURCE_LEGACY"] if {
 violations contains finding if {
     input.evaluation.stage == "ACTION_PLAN"
     some action in input.plan.actions
-    action.resource.type == "TOPIC"
+    action.payload.resourceType == "TOPIC"
     action.operation in {"CREATE", "UPDATE"}
-    effective := input.facts.actionFacts[action.actionId].after
-    not valid_prefix(effective.name)
+    not valid_prefix(action.resource.name)
     finding := {
         "findingKey": sprintf("TOPIC_NAMING:%s:%s", [action.actionId, action.resource.key]),
         "policyId": "TOPIC_NAMING",
@@ -231,7 +230,7 @@ violations contains finding if {
         "effect": "DENY",
         "grantKindsAccepted": grant_kinds(action),
         "actionId": action.actionId,
-        "resourceType": action.resource.type,
+        "resourceType": action.payload.resourceType,
         "resourceKey": action.resource.key,
         "incarnationId": object.get(action.resource, "incarnationId", null),
         "propertyPath": "/name",
@@ -240,7 +239,7 @@ violations contains finding if {
 }
 ```
 
-Cet extrait suppose une validation préalable du schéma et de la couverture des faits. Il ne décide pas à lui seul d'autoriser une demande. Une absence de `actionFacts` ne doit jamais faire disparaître silencieusement un finding. La clé de finding ci-dessus est illustrative ; utiliser la convention canonique de la spécification de données. En production, les champs requis, l'identité de la ressource, les opérations et le format des préfixes doivent être validés. Une chaîne vide ne doit pas donner un accès global. Les préfixes avec séparateurs doivent être définis sans ambiguïté. `CREATE` ne peut bénéficier d'aucune exemption historique, même si le finding est éligible à une exception ordinaire distincte.
+Cet extrait suppose une validation préalable du schéma et de la couverture des faits. Il ne décide pas à lui seul d'autoriser une demande. Une action dont le payload ne nomme pas de type de ressource ne doit jamais faire disparaître silencieusement un finding : c'est un contexte manquant. La clé de finding ci-dessus est illustrative ; utiliser la convention canonique de la spécification de données. En production, les champs requis, l'identité de la ressource, les opérations et le format des préfixes doivent être validés. Une chaîne vide ne doit pas donner un accès global. Les préfixes avec séparateurs doivent être définis sans ambiguïté. `CREATE` ne peut bénéficier d'aucune exemption historique, même si le finding est éligible à une exception ordinaire distincte.
 
 ## 6. Contrat d'intégration REST
 
@@ -314,39 +313,6 @@ Exemple normalisé, aligné sur la spécification de données : un UPDATE de res
           "ownerTeamId": "team-A"
         }
       ],
-      "actionFacts": {
-        "action-001": {
-          "before": {
-            "name": "legacy-orders",
-            "partitions": 6,
-            "configuration": {
-              "retention.ms": 604800000
-            }
-          },
-          "after": {
-            "name": "legacy-orders",
-            "partitions": 6,
-            "configuration": {
-              "retention.ms": 259200000
-            }
-          }
-        },
-        "action-002": {
-          "before": null,
-          "after": {
-            "name": "orders.events",
-            "partitions": 12
-          }
-        },
-        "action-003": {
-          "before": {
-            "role": "DeveloperRead",
-            "principalId": "sa-123",
-            "resourcePattern": "orders.old"
-          },
-          "after": null
-        }
-      },
       "usage": {
         "TOPIC_PARTITIONS": {
           "scope": "TEAM_ALL_MANAGED_RESOURCES",
@@ -364,11 +330,11 @@ Exemple normalisé, aligné sur la spécification de données : un UPDATE de res
           "actionId": "action-001",
           "operation": "UPDATE",
           "resource": {
-            "type": "TOPIC",
             "key": "lkc-123/legacy-orders",
             "incarnationId": "existing-incarnation"
           },
           "payload": {
+            "resourceType": "TOPIC",
             "configuration": {
               "retention.ms": 259200000
             }
@@ -379,10 +345,10 @@ Exemple normalisé, aligné sur la spécification de données : un UPDATE de res
           "actionId": "action-002",
           "operation": "CREATE",
           "resource": {
-            "type": "TOPIC",
             "key": "lkc-123/orders.events"
           },
           "payload": {
+            "resourceType": "TOPIC",
             "name": "orders.events",
             "partitions": 12
           },
@@ -392,11 +358,12 @@ Exemple normalisé, aligné sur la spécification de données : un UPDATE de res
           "actionId": "action-003",
           "operation": "DELETE",
           "resource": {
-            "type": "RBAC",
             "key": "lkc-123/rbac-001",
             "incarnationId": "binding-incarnation"
           },
-          "payload": {},
+          "payload": {
+            "resourceType": "RBAC"
+          },
           "dependsOn": []
         }
       ]
@@ -409,7 +376,7 @@ Exemple normalisé, aligné sur la spécification de données : un UPDATE de res
 }
 ```
 
-Pour `MANIFEST`, le champ manifeste contient la demande originale ou sa projection normalisée et les faits disponibles. Pour `ACTION_PLAN`, `input.plan.actions` contient les actions exécutables et `input.facts.actionFacts` contient les valeurs confirmées et effectives par action. Le mapping Kafka vers OPA conserve l’identité et le contenu du plan. Les faits sont issus de la réponse Kafka corrélée. Les champs spécifiques à chaque étape sont décrits par des schémas JSON versionnés. Les valeurs de quotas, rôles et exemptions ne sont jamais acceptées depuis un manifeste client. `evaluation.time` est fixé côté serveur pour les deux passes. La validité temporelle est réévaluée avant l'autorisation effective.
+Pour `MANIFEST`, le champ manifeste contient la demande originale ou sa projection normalisée et les faits disponibles. Pour `ACTION_PLAN`, `input.plan.actions` contient les actions exécutables, chacune avec son verbe et son payload ; aucune valeur confirmée ou effective par action n'est transmise. Le mapping Kafka vers OPA conserve l’identité et le contenu du plan. Les faits sont issus de la réponse Kafka corrélée. Les champs spécifiques à chaque étape sont décrits par des schémas JSON versionnés. Les valeurs de quotas, rôles et exemptions ne sont jamais acceptées depuis un manifeste client. `evaluation.time` est fixé côté serveur pour les deux passes. La validité temporelle est réévaluée avant l'autorisation effective.
 
 ### 6.2 Résultat de la détection
 
@@ -641,9 +608,9 @@ La sélection SQL réduit le volume, mais ne constitue pas la décision. `action
 | `PERMISSION_SUBSET` | Ensemble d'autorisations historiques | Permettre de retirer des privilèges, jamais de les étendre |
 | `NOT_EXEMPTABLE` | Interdiction de sécurité absolue | Aucun bypass |
 
-OPA compare le `before` confirmé, le `after` proposé et la borne d'entitlement historique. Pour une limite supérieure, l'excès proposé ne doit pas dépasser ni l'excès courant ni la borne encore autorisée. Si le contexte avant/après manque, ne pas appliquer l'exemption. Une nouvelle violation ou un `CREATE` non conforme ne bénéficie pas du grandfathering.
+OPA compare la valeur proposée par l'action (son payload) à la borne d'entitlement historique ; aucun état `before` n'accompagne une action. Pour une limite supérieure, la valeur proposée ne doit pas dépasser la borne encore autorisée, que Governance resserre à chaque exécution confirmée qui l'améliore. Une mise à jour qui ne fixe pas la propriété exemptée ne produit aucun finding sur elle et ne propose aucune remédiation. Une nouvelle violation ou un `CREATE` non conforme ne bénéficie pas du grandfathering.
 
-Exemple : rétention historique de 30 jours, limite de 7 jours. 30 → 20 est autorisable, 20 → 25 est refusé, 20 → 7 est autorisable et permet de retirer l'exemption après confirmation.
+Exemple : rétention historique de 30 jours, limite de 7 jours. 30 → 20 est autorisable et resserre la borne à 20 après confirmation, 25 est alors refusé, 20 → 7 est autorisable et permet de retirer l'exemption après confirmation.
 
 ```mermaid
 sequenceDiagram
@@ -1184,7 +1151,7 @@ Métriques proposées : temps d'évaluation par étape et passe, erreurs OPA, no
 | Phase | Travaux | Critère de sortie |
 |---|---|---|
 | 1. Inventaire | Localiser les validations Java, sources de paramètres et schémas Avro. Classer technique vs gouvernance | Matrice de chaque règle avec sa classe réelle, politique cible et tests |
-| 2. Contrats | Définir JSON Schema, catalogue, identités stables, actions exécutables, before/after effectifs et scope des faits | Contrats versionnés, données obligatoires et erreurs documentées |
+| 2. Contrats | Définir JSON Schema, catalogue, identités stables, actions exécutables (verbe et payload), et scope des faits | Contrats versionnés, données obligatoires et erreurs documentées |
 | 3. OPA local | Déployer OPA, créer les six bundles et endpoints, tests de base | Set complet chargé, appels de détection et décision vérifiés |
 | 4. Règles | Transposer les validations existantes en Rego, paramètres dynamiques, quotas | Parité démontrée sur fixtures et scénarios existants |
 | 5. Exemptions | Implémenter recherche bulk et progressive compliance | Aucun CREATE legacy autorisé, resserrement confirmé et audit |

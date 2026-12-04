@@ -16,7 +16,8 @@ repository already had an answer.
 1. **Existing data is preserved.** New Flyway migrations (V8 and later) add the target tables and migrate rows; the old
    tables go in the last phase. V1 to V7 are not rewritten.
 2. **Orchestrator and Processor stay simulated.** The simulators are the executable contract for the capabilities the
-   specifications require from the backend (resource incarnation ids, state token, per-action facts, fencing, plan
+   specifications require from the backend (resource incarnation ids, state token, per-action facts (withdrawn by
+   ADR 0013: an action is a verb and a payload), fencing, plan
    status and context queries, team registration). The requirements for the real owners live in
    `docs/orchestrator-integration.md`.
 3. **Global policy parameters move into bundle data.** Thresholds, naming patterns and role lists become static data
@@ -69,7 +70,7 @@ edited accordingly.
   ends the request at once with its own reason code instead of using the retry budget. `team_configuration_history` is kept (the team
   history endpoint serves it).
 - The OPA contract moves to major 3 (two documents, `evaluation/violations` and `evaluation/decision`); all six
-  bundles move in one release (ADR 0007).
+  bundles move in one release (ADR 0007). Major 4 (ADR 0013) removes the per-action before/after facts.
 - Production use of resource exemptions waits for the real backend to prove incarnation continuity; without an
   incarnation id an exemption never applies.
 

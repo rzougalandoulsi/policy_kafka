@@ -248,6 +248,15 @@ image). Between the two, every evaluation is `ERROR` (503 on the synchronous API
 requests in flight); nothing is authorized on a mixed pair. Plans proposed before the upgrade carry no stored facts
 and cannot be decided afterwards (`EVALUATION_INCOMPLETE`, missing `facts`): cancel and resubmit those requests.
 
+**The 3.0 to 4.0 move** (ADR 0013: an action is a verb and a payload, no before/after facts) is of the same kind. The
+paths are unchanged, but a 3.0 bundle needs `facts.actionFacts`, which a 4.0 input no longer carries, and Governance
+4.0 refuses a result that declares major 3. Per environment, promote the 4.0 policy release and deploy the Governance
+build in the same change window; between the two every evaluation is `ERROR` and nothing is authorized. Plans proposed
+before the upgrade are still evaluated: the resource type is taken from the old field and the stored per-action facts
+are ignored. The backend must send `payload.resourceType` in every action and `usage.TOPIC_PARTITIONS` in every plan:
+a plan with an untyped action is refused (`PLAN_REJECTED`, reason code `PLAN_CONTRACT_VIOLATION`), and a plan without
+that usage fact cannot be decided (missing context `usage:TOPIC_PARTITIONS`).
+
 While the two code bases share one repository, `policies/scripts/check-contract-sync.sh` keeps the two schema copies
 identical; after the extraction Governance pins a published contracts version (`policies/docs/contract.md`).
 

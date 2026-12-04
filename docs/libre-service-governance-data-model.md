@@ -693,7 +693,7 @@ Exactly one content location must be present while content is retained. After co
 
 Inline JSON is sufficient initially if measured sizes fit your database/request limits. Use an immutable artifact reference for large plans. Never use a short-lived signed URL as the permanent identity. Store a stable reference and create temporary access URLs only when needed.
 
-Snapshots may contain relevant before/after resource values. They are necessary to explain what was evaluated and recover waiting workflows. They must not be updated whenever Kafka resource state changes or presented as the latest infrastructure state.
+Snapshots contain the actions as received (verb and payload) and the facts of the plan. They are necessary to explain what was evaluated and recover waiting workflows. They must not be updated whenever Kafka resource state changes or presented as the latest infrastructure state.
 
 Store secret references instead of plaintext credentials wherever the resource contracts allow it. Any retained sensitive input requires appropriate encryption and access controls. An audit-redacted snapshot may be insufficient for exact replay; distinguish audit evidence from replay-capable evidence explicitly.
 
@@ -731,7 +731,7 @@ The diff is an internal Orchestrator algorithm, not the object exchanged with Go
 | Part | Required content | Purpose |
 |---|---|---|
 | Executable actions (`actions[]`) | Stable `actionId` within the plan, `operation` (`CREATE`, `UPDATE`, `DELETE`), typed resource identity, exact operation payload, dependencies (`dependsOn`), execution order/preconditions where applicable | The same semantic actions later dispatched to Processor |
-| Factual context (`facts`) | Ownership, referenced principals, incarnation, confirmed `before` and effective projected `after` by action ID (`actionFacts`), team-wide confirmed/projected usage and safe execution peak, relevant unchanged resources, completeness and state token | Evidence for OPA; not an alternative action representation |
+| Factual context (`facts`) | Ownership, referenced principals, incarnation, team-wide confirmed/projected usage and safe execution peak, relevant unchanged resources, completeness and state token | Evidence for OPA; not an alternative action representation |
 
 An UPDATE payload may be a patch, not a complete resource. The Orchestrator must supply the effective after-state including unchanged properties required by policy. CREATE has no prior incarnation and `before: null`; DELETE has `after: null`. Null has explicit operation-specific meaning and is not a substitute for missing facts. An unchanged resource has no action, but may appear in the factual context for full-state or dependency policies. Multiple actions for one resource must be disambiguated by action ID and evaluated with the correct dependency-aware pre/postconditions. Unknown operations, duplicate action IDs, dangling dependencies or missing required facts are contract errors.
 
@@ -1182,39 +1182,6 @@ The following is an abbreviated shape, not a complete executable sample:
           "ownerTeamId": "team-A"
         }
       ],
-      "actionFacts": {
-        "action-001": {
-          "before": {
-            "name": "legacy-orders",
-            "partitions": 6,
-            "configuration": {
-              "retention.ms": 604800000
-            }
-          },
-          "after": {
-            "name": "legacy-orders",
-            "partitions": 6,
-            "configuration": {
-              "retention.ms": 259200000
-            }
-          }
-        },
-        "action-002": {
-          "before": null,
-          "after": {
-            "name": "orders.events",
-            "partitions": 12
-          }
-        },
-        "action-003": {
-          "before": {
-            "role": "DeveloperRead",
-            "principalId": "sa-123",
-            "resourcePattern": "orders.old"
-          },
-          "after": null
-        }
-      },
       "usage": {
         "TOPIC_PARTITIONS": {
           "scope": "TEAM_ALL_MANAGED_RESOURCES",
@@ -1232,11 +1199,11 @@ The following is an abbreviated shape, not a complete executable sample:
           "actionId": "action-001",
           "operation": "UPDATE",
           "resource": {
-            "type": "TOPIC",
             "key": "lkc-123/legacy-orders",
             "incarnationId": "existing-incarnation"
           },
           "payload": {
+            "resourceType": "TOPIC",
             "configuration": {
               "retention.ms": 259200000
             }
@@ -1247,10 +1214,10 @@ The following is an abbreviated shape, not a complete executable sample:
           "actionId": "action-002",
           "operation": "CREATE",
           "resource": {
-            "type": "TOPIC",
             "key": "lkc-123/orders.events"
           },
           "payload": {
+            "resourceType": "TOPIC",
             "name": "orders.events",
             "partitions": 12
           },
@@ -1260,11 +1227,12 @@ The following is an abbreviated shape, not a complete executable sample:
           "actionId": "action-003",
           "operation": "DELETE",
           "resource": {
-            "type": "RBAC",
             "key": "lkc-123/rbac-001",
             "incarnationId": "binding-incarnation"
           },
-          "payload": {},
+          "payload": {
+            "resourceType": "RBAC"
+          },
           "dependsOn": []
         }
       ]
@@ -1277,7 +1245,7 @@ The following is an abbreviated shape, not a complete executable sample:
 }
 ```
 
-Empty objects/arrays above abbreviate required content; they are not an instruction to omit facts. Stage 1 supplies the full manifest and admission context. Stage 2 supplies `input.plan.actions` and `input.facts.actionFacts` keyed by action ID, plus all relevant factual scope. Governance maps the Kafka response to this normalized OPA input without changing the executable actions. Policies use the operation payload and effective after-state, not an independently calculated diff.
+Empty objects/arrays above abbreviate required content; they are not an instruction to omit facts. Stage 1 supplies the full manifest and admission context. Stage 2 supplies `input.plan.actions`, each a verb and a payload that names the resource type, plus all relevant factual scope; no per-action before/after state is supplied. Governance maps the Kafka response to this normalized OPA input without changing the executable actions. Policies judge an action on what its payload sets.
 
 Governance constructs identity, parameters, usage facts, exemption grants, and approval evidence. Clients supply desired configuration only. OPA does not own these external business facts. [S3]
 
@@ -1572,11 +1540,11 @@ Partition alignment does not make independent Kafka Streams subtopologies share 
       "actionId": "action-001",
       "operation": "UPDATE",
       "resource": {
-        "type": "TOPIC",
         "key": "lkc-123/legacy-orders",
         "incarnationId": "existing-incarnation"
       },
       "payload": {
+        "resourceType": "TOPIC",
         "configuration": {
           "retention.ms": 259200000
         }
@@ -1587,10 +1555,10 @@ Partition alignment does not make independent Kafka Streams subtopologies share 
       "actionId": "action-002",
       "operation": "CREATE",
       "resource": {
-        "type": "TOPIC",
         "key": "lkc-123/orders.events"
       },
       "payload": {
+        "resourceType": "TOPIC",
         "name": "orders.events",
         "partitions": 12
       },
@@ -1600,11 +1568,12 @@ Partition alignment does not make independent Kafka Streams subtopologies share 
       "actionId": "action-003",
       "operation": "DELETE",
       "resource": {
-        "type": "RBAC",
         "key": "lkc-123/rbac-001",
         "incarnationId": "binding-incarnation"
       },
-      "payload": {},
+      "payload": {
+        "resourceType": "RBAC"
+      },
       "dependsOn": []
     }
   ],
@@ -1622,39 +1591,6 @@ Partition alignment does not make independent Kafka Streams subtopologies share 
         "ownerTeamId": "team-A"
       }
     ],
-    "actionFacts": {
-      "action-001": {
-        "before": {
-          "name": "legacy-orders",
-          "partitions": 6,
-          "configuration": {
-            "retention.ms": 604800000
-          }
-        },
-        "after": {
-          "name": "legacy-orders",
-          "partitions": 6,
-          "configuration": {
-            "retention.ms": 259200000
-          }
-        }
-      },
-      "action-002": {
-        "before": null,
-        "after": {
-          "name": "orders.events",
-          "partitions": 12
-        }
-      },
-      "action-003": {
-        "before": {
-          "role": "DeveloperRead",
-          "principalId": "sa-123",
-          "resourcePattern": "orders.old"
-        },
-        "after": null
-      }
-    },
     "usage": {
       "TOPIC_PARTITIONS": {
         "scope": "TEAM_ALL_MANAGED_RESOURCES",
