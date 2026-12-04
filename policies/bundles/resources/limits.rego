@@ -2,9 +2,9 @@ package governance.resources.limits
 
 import data.governance.resources.lib as h
 
-# Per-resource limits. Declared topics are checked while the manifest is admitted; at the plan stage the effective
-# state of every created or updated topic is checked (an update may carry only a patch, the Orchestrator supplies the
-# resulting values). Retention is normalised first: -1 means unlimited and is larger than any limit.
+# Per-resource limits. Declared topics are checked while the manifest is admitted; at the plan stage every creation
+# and update is checked on the properties its payload sets (an update carries a patch: a property it does not set is
+# not judged again). Retention is normalised first: -1 means unlimited and is larger than any limit.
 
 unlimited := 9223372036854775807
 
@@ -22,7 +22,6 @@ topics contains object.union(h.declared("TOPIC", t.name), {
 	"name": t.name,
 	"partitions": t.partitions,
 	"retention": manifest_retention(t),
-	"confirmed": {"partitions": null, "retention": null},
 	"grantKinds": h.both_grant_kinds,
 }) if {
 	h.stage_manifest
@@ -31,16 +30,12 @@ topics contains object.union(h.declared("TOPIC", t.name), {
 
 topics contains object.union(h.acted(a), {
 	"name": h.action_name(a),
-	"partitions": h.number(h.fact(a, "after", "partitions")),
-	"retention": retention(h.fact(a, "after", ["configuration", "retention.ms"])),
-	"confirmed": {
-		"partitions": h.number(h.fact(a, "before", "partitions")),
-		"retention": retention(h.fact(a, "before", ["configuration", "retention.ms"])),
-	},
+	"partitions": h.number(h.prop(a, "partitions")),
+	"retention": retention(h.prop(a, "config.retention.ms")),
 	"grantKinds": h.grant_kinds(a.operation),
 }) if {
 	some a in h.actions
-	a.resource.type == "TOPIC"
+	h.rtype(a) == "TOPIC"
 	a.operation in {"CREATE", "UPDATE"}
 }
 
@@ -67,7 +62,7 @@ violations contains h.finding(object.union(s, {
 	"propertyPath": "/partitions",
 	"message": sprintf("topic '%s' requests %d partitions, maximum is %d", [s.name, s.partitions, h.limit("maxPartitionsPerTopic")]),
 	"details": {
-		"resourceName": s.name, "proposed": s.partitions, "confirmed": s.confirmed.partitions,
+		"resourceName": s.name, "proposed": s.partitions,
 		"limit": h.limit("maxPartitionsPerTopic"), "legacyStrategy": "MAXIMUM_BOUND",
 	},
 })) if {
@@ -83,7 +78,7 @@ violations contains h.finding(object.union(s, {
 	"propertyPath": "/configuration/retention.ms",
 	"message": sprintf("topic '%s' retention %s exceeds limit %d ms", [s.name, shown(s.retention), h.limit("maxRetentionMs")]),
 	"details": {
-		"resourceName": s.name, "proposed": s.retention, "confirmed": s.confirmed.retention,
+		"resourceName": s.name, "proposed": s.retention,
 		"limit": h.limit("maxRetentionMs"), "legacyStrategy": "MAXIMUM_BOUND",
 	},
 })) if {

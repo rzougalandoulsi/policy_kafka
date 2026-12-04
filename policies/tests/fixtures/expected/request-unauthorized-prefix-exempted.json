@@ -1,7 +1,7 @@
 {
   "approvalRequirements": [],
   "blockingFindings": [],
-  "contractVersion": 3,
+  "contractVersion": 4,
   "deferredChecks": [
     {
       "policyId": "HIGH_IMPACT_CHANGE_REQUIRES_APPROVAL",

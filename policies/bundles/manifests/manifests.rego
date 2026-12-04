@@ -2,7 +2,7 @@ package governance.manifests
 
 import data.governance.manifests.lib as h
 
-# Manifest governance: repository ownership and cross-repository resource conflicts (input contract 3.0).
+# Manifest governance: repository ownership and cross-repository resource conflicts (input contract 4.0).
 # facts.resourceOwners maps "TYPE:name" to the repository that owns the resource in the confirmed state of the
 # environment; facts.ownership says which team owns the repository. Only resources this request introduces are checked.
 # Both facts are the Orchestrator's and arrive with the plan, so these rules decide at ACTION_PLAN; they also run at
@@ -49,10 +49,10 @@ introduced contains sprintf("IDENTITY_POOL:%s", [p.name]) if {
 	some p in input.manifest.identityPools
 }
 
-introduced contains sprintf("%s:%s", [a.resource.type, h.action_name(a)]) if {
+introduced contains sprintf("%s:%s", [h.rtype(a), h.action_name(a)]) if {
 	some a in h.actions
 	a.operation == "CREATE"
-	a.resource.type in {"TOPIC", "IDENTITY_POOL"}
+	h.rtype(a) in {"TOPIC", "IDENTITY_POOL"}
 }
 
 split_key(key) := [rtype, name] if {
@@ -63,7 +63,7 @@ split_key(key) := [rtype, name] if {
 
 # ---- bundle contract
 
-contract_version := "3.0"
+contract_version := "4.0"
 
 approval_requirements := set()
 

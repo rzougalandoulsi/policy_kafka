@@ -1,5 +1,5 @@
 {
-  "contractVersion": 3,
+  "contractVersion": 4,
   "evaluationComplete": true,
   "evaluatedPolicyGroups": [
     "core",
@@ -9,8 +9,7 @@
     "resources",
     "changes"
   ],
-  "outcome": "ALLOW",
-  "blockingFindings": [
+  "findings": [
     {
       "findingKey": "TOPIC_NAMING:AUTHORIZED_PREFIX:ACTION_PLAN:TOPIC:development/legacy-orders:existing-incarnation:/name:UPDATE:action-001",
       "policyId": "TOPIC_NAMING",
@@ -31,16 +30,6 @@
       "actionId": "action-001"
     }
   ],
-  "exemptedFindings": [
-    {
-      "findingKey": "TOPIC_NAMING:AUTHORIZED_PREFIX:ACTION_PLAN:TOPIC:development/legacy-orders:existing-incarnation:/name:UPDATE:action-001",
-      "grantKind": "RESOURCE_LEGACY",
-      "grantId": "exemption-rule-uuid",
-      "grantRevision": 4
-    }
-  ],
   "approvalRequirements": [],
-  "satisfiedRequirements": [],
-  "warnings": [],
   "missingContext": []
 }

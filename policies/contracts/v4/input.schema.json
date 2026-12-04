@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://itland.com/governance/opa/input/3.0",
-  "title": "Governance OPA input, contract 3.0",
+  "$id": "https://itland.com/governance/opa/input/4.0",
+  "title": "Governance OPA input, contract 4.0",
   "description": "Document Governance POSTs to data.governance.core.evaluation.violations and .decision. Both calls of one evaluation attempt carry the same base context; the second adds the selected exceptions, resource exemptions and verified approval evidence. Nothing privileged comes from the client body.",
   "type": "object",
   "additionalProperties": false,
@@ -20,7 +20,7 @@
   ],
   "properties": {
     "contractVersion": {
-      "const": 3
+      "const": 4
     },
     "evaluation": {
       "type": "object",
@@ -376,42 +376,6 @@
             "additionalProperties": false
           }
         },
-        "actionFacts": {
-          "type": "object",
-          "description": "Keyed by actionId. before is null for CREATE, after is null for a removal.",
-          "additionalProperties": {
-            "type": "object",
-            "required": [
-              "before",
-              "after"
-            ],
-            "properties": {
-              "before": {
-                "anyOf": [
-                  {
-                    "type": "object",
-                    "description": "Confirmed or effective properties of one resource."
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "after": {
-                "anyOf": [
-                  {
-                    "type": "object",
-                    "description": "Confirmed or effective properties of one resource."
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
-            },
-            "additionalProperties": false
-          }
-        },
         "unchangedResources": {
           "type": "object",
           "additionalProperties": {
@@ -446,7 +410,8 @@
               }
             },
             "additionalProperties": false
-          }
+          },
+          "description": "Keyed by metric. TOPIC_PARTITIONS is needed at the plan stage whatever the team's quotas: the per-plan partition limit reads executionPeak - before."
         },
         "resourceOwners": {
           "type": "object",
@@ -512,14 +477,9 @@
                   "resource": {
                     "type": "object",
                     "required": [
-                      "type",
                       "key"
                     ],
                     "properties": {
-                      "type": {
-                        "type": "string",
-                        "minLength": 1
-                      },
                       "key": {
                         "type": "string",
                         "minLength": 1
@@ -541,7 +501,21 @@
                     "additionalProperties": false
                   },
                   "payload": {
-                    "type": "object"
+                    "type": "object",
+                    "required": [
+                      "resourceType"
+                    ],
+                    "properties": {
+                      "resourceType": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "TOPIC | IDENTITY_POOL | RBAC"
+                      }
+                    },
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "String values as the Processor receives them, e.g. partitions \"12\"; topic configuration keys are prefixed with \"config.\"."
                   },
                   "dependsOn": {
                     "type": "array",
@@ -551,7 +525,8 @@
                     }
                   }
                 },
-                "additionalProperties": false
+                "additionalProperties": false,
+                "description": "One executable action: a verb, the identity of the resource and a payload. The payload names the resource type and carries what the action sets; an update carries only what it changes. No confirmed or resulting state comes with an action."
               }
             }
           },
@@ -883,7 +858,6 @@
               "complete",
               "stateToken",
               "ownership",
-              "actionFacts",
               "usage"
             ]
           }

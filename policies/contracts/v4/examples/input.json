@@ -1,5 +1,5 @@
 {
-  "contractVersion": 3,
+  "contractVersion": 4,
   "evaluation": {
     "id": "evaluation-uuid",
     "stage": "ACTION_PLAN",
@@ -64,39 +64,6 @@
         "ownerTeamId": "team-a"
       }
     ],
-    "actionFacts": {
-      "action-001": {
-        "before": {
-          "name": "legacy-orders",
-          "partitions": 6,
-          "configuration": {
-            "retention.ms": "604800000"
-          }
-        },
-        "after": {
-          "name": "legacy-orders",
-          "partitions": 6,
-          "configuration": {
-            "retention.ms": "259200000"
-          }
-        }
-      },
-      "action-002": {
-        "before": null,
-        "after": {
-          "name": "orders.events",
-          "partitions": 12
-        }
-      },
-      "action-003": {
-        "before": {
-          "role": "DeveloperRead",
-          "principal": "sa-123",
-          "resource": "orders.old"
-        },
-        "after": null
-      }
-    },
     "usage": {
       "TOPIC_PARTITIONS": {
         "scope": "ENV:development",
@@ -116,12 +83,12 @@
         "operation": "UPDATE",
         "actionType": "TOPIC_UPDATE",
         "resource": {
-          "type": "TOPIC",
           "key": "development/legacy-orders",
           "name": "legacy-orders",
           "incarnationId": "existing-incarnation"
         },
         "payload": {
+          "resourceType": "TOPIC",
           "config.retention.ms": "259200000"
         },
         "dependsOn": []
@@ -131,11 +98,11 @@
         "operation": "CREATE",
         "actionType": "TOPIC_CREATE",
         "resource": {
-          "type": "TOPIC",
           "key": "development/orders.events",
           "name": "orders.events"
         },
         "payload": {
+          "resourceType": "TOPIC",
           "name": "orders.events",
           "partitions": "12"
         },
@@ -146,11 +113,12 @@
         "operation": "DELETE",
         "actionType": "RBAC_REVOKE",
         "resource": {
-          "type": "RBAC",
           "key": "development/sa-123#orders.old#DeveloperRead",
           "incarnationId": "binding-incarnation"
         },
-        "payload": {},
+        "payload": {
+          "resourceType": "RBAC"
+        },
         "dependsOn": []
       }
     ]

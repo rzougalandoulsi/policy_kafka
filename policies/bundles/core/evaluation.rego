@@ -6,7 +6,7 @@ import data.governance.core.authz
 import data.governance.core.exceptions
 import data.governance.core.lib as h
 
-# The two documents Governance queries for every evaluation (contract 3.0):
+# The two documents Governance queries for every evaluation (contract 4.0):
 #   POST /v1/data/governance/core/evaluation/violations   detection: raw findings, obligations, coverage
 #   POST /v1/data/governance/core/evaluation/decision     final: the same rules again, plus grants and approval evidence
 # Both read the same base input. The final call does not trust a list of findings from the caller: it re-evaluates
@@ -16,7 +16,7 @@ import data.governance.core.lib as h
 # otherwise ALLOW. An incomplete evaluation (missing bundle, parameter or fact) is never ALLOW: it reports
 # evaluationComplete == false with the missing context, and Governance records a technical error.
 
-output_contract := 3
+output_contract := 4
 
 bundle_findings(ns) := x if {
 	x := data.governance[ns].violations
@@ -75,27 +75,20 @@ missing_context contains sprintf("operation:%s", [a.actionId]) if {
 	not a.operation in {"CREATE", "UPDATE", "DELETE"}
 }
 
-missing_context contains sprintf("actionFacts:%s", [a.actionId]) if {
+missing_context contains sprintf("resourceType:%s", [a.actionId]) if {
 	some a in h.actions
-	not is_object(object.get(input.facts, ["actionFacts", a.actionId], null))
-}
-
-missing_context contains sprintf("after:%s", [a.actionId]) if {
-	some a in h.actions
-	a.operation in {"CREATE", "UPDATE"}
-	not is_object(object.get(input.facts, ["actionFacts", a.actionId, "after"], null))
-}
-
-missing_context contains sprintf("before:%s", [a.actionId]) if {
-	some a in h.actions
-	a.operation in {"UPDATE", "DELETE"}
-	not is_object(object.get(input.facts, ["actionFacts", a.actionId, "before"], null))
+	not typed(a)
 }
 
 missing_context contains sprintf("usage:%s", [metric]) if {
 	h.stage_plan
 	some metric, _ in input.configuration.quotas
 	not is_object(object.get(input.facts, ["usage", metric], null))
+}
+
+typed(a) if {
+	is_string(a.payload.resourceType)
+	a.payload.resourceType != ""
 }
 
 default complete := false

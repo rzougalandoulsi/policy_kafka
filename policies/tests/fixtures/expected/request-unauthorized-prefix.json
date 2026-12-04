@@ -5,7 +5,6 @@
       "actionId": null,
       "constraintKey": "AUTHORIZED_PREFIX",
       "details": {
-        "confirmed": null,
         "legacyStrategy": "PRESERVE_EXACT",
         "proposed": "payments.orders",
         "resourceName": "payments.orders"
@@ -30,7 +29,7 @@
       "subjectKind": "RESOURCE"
     }
   ],
-  "contractVersion": 3,
+  "contractVersion": 4,
   "deferredChecks": [
     {
       "policyId": "HIGH_IMPACT_CHANGE_REQUIRES_APPROVAL",

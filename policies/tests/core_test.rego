@@ -133,7 +133,7 @@ test_finding_keys_are_unique if {
 test_catalogue_covers_every_emitted_policy if {
 	inputs := [
 		f.request("production", [f.topic("Other.tmp.x", 200)], [f.binding("u", "r", "OrganizationAdmin"), f.binding("u", "r", "SuperUser"), f.binding("u", "r", "ResourceOwner")]),
-		f.plan("production", [f.create_topic("Other.tmp.x", 200), f.delete_topic("team-a.old"), f.remove("RBAC", "a#b#c"), f.remove("IDENTITY_POOL", "pool")]),
+		f.with_usage(f.plan("production", [f.create_topic("Other.tmp.x", 200), f.delete_topic("team-a.old"), f.remove("RBAC", "a#b#c"), f.remove("IDENTITY_POOL", "pool")]), 10, 204, 210),
 	]
 	emitted := {x.policyId | some inp in inputs; some x in f.detect(inp).findings}
 	count(emitted) >= 12

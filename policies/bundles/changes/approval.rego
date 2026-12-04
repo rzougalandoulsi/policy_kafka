@@ -18,7 +18,7 @@ findings contains h.finding(object.union(h.acted(a), {
 	h.config.approvals.productionTopicDeletion == true
 	h.env in sensitive_envs
 	some a in h.actions
-	a.resource.type == "TOPIC"
+	h.rtype(a) == "TOPIC"
 	a.operation == "DELETE"
 }
 
@@ -36,9 +36,9 @@ findings contains h.finding({
 	h.stage_plan
 	total := sum([p |
 		some a in h.actions
-		a.resource.type == "TOPIC"
+		h.rtype(a) == "TOPIC"
 		a.operation == "CREATE"
-		p := h.number(h.fact(a, "after", "partitions"))
+		p := h.number(h.prop(a, "partitions"))
 		p != null
 	])
 	total >= h.config.approvals.highImpactPartitionThreshold

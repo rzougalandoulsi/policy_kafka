@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Evaluates every tests/fixtures/inputs/<name>.json through data.governance.core.evaluation (contract 3.0) with all six
+# Evaluates every tests/fixtures/inputs/<name>.json through data.governance.core.evaluation (contract 4.0) with all six
 # bundles loaded and compares the final decision to tests/fixtures/expected/<name>.json. The detection document of the
 # same input is evaluated too and must report the same completeness.
 #   eval-fixtures.sh                    bundle sources under bundles/

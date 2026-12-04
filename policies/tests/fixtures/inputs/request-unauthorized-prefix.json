@@ -1,5 +1,5 @@
 {
-  "contractVersion": 3,
+  "contractVersion": 4,
   "evaluation": {
     "id": "eval-fixture",
     "stage": "MANIFEST",

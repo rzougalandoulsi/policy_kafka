@@ -16,7 +16,7 @@ violations contains h.finding(object.union(h.declared("RBAC", h.binding_key(b)),
 	b.role in h.config.rbac.forbiddenRoles
 }
 
-# Plan-stage counterpart: an action that grants a forbidden role, read from the effective state (defence in depth).
+# Plan-stage counterpart: an action that grants a forbidden role, read from its payload (defence in depth).
 violations contains h.finding(object.union(h.acted(a), {
 	"policyId": "RBAC_ADMIN_ROLE_FORBIDDEN",
 	"constraintKey": "FORBIDDEN_ROLE",
@@ -25,9 +25,9 @@ violations contains h.finding(object.union(h.acted(a), {
 	"details": {"resourceName": h.action_name(a), "role": role},
 })) if {
 	some a in h.actions
-	a.resource.type == "RBAC"
+	h.rtype(a) == "RBAC"
 	a.operation in {"CREATE", "UPDATE"}
-	role := h.fact(a, "after", "role")
+	role := h.prop(a, "role")
 	role in h.config.rbac.forbiddenRoles
 }
 

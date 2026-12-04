@@ -140,33 +140,33 @@ ended(x) if {
 	now_ns >= time.parse_rfc3339_ns(x.expiresAt)
 }
 
-# The rule that raised the finding supplies the normalised confirmed and proposed values; without both, no exemption.
+# The rule that raised the finding supplies the normalised value the action proposes. It is compared with what the
+# exemption tolerates: that value is the bound, and Governance tightens it each time a confirmed execution improves it.
+# No confirmed state comes with an action, so nothing else is compared.
 preserved("PRESERVE_EXACT", tolerated, d) if {
-	d.confirmed != null
+	tolerated != null
 	d.proposed == tolerated
 }
 
 preserved("MAXIMUM_BOUND", tolerated, d) if {
-	is_number(d.confirmed)
+	is_number(d.proposed)
 	is_number(tolerated)
-	d.proposed <= min([d.confirmed, tolerated])
+	d.proposed <= tolerated
 }
 
 preserved("MINIMUM_BOUND", tolerated, d) if {
-	is_number(d.confirmed)
+	is_number(d.proposed)
 	is_number(tolerated)
-	d.proposed >= max([d.confirmed, tolerated])
+	d.proposed >= tolerated
 }
 
 preserved("PERMISSION_SUBSET", tolerated, d) if {
-	is_array(d.confirmed)
+	is_array(d.proposed)
 	is_array(tolerated)
-	proposed := {p | some p in d.proposed}
-	count(proposed - {p | some p in tolerated}) == 0
-	count(proposed - {p | some p in d.confirmed}) == 0
+	count({p | some p in d.proposed} - {p | some p in tolerated}) == 0
 }
 
-# While the manifest is admitted there is no incarnation and no before/after yet. A finding that an active exemption
+# While the manifest is admitted there is no incarnation yet. A finding that an active exemption
 # names is then deferred to the plan stage instead of rejecting a possibly grandfathered resource.
 deferred(f) if {
 	h.stage_manifest
@@ -193,8 +193,9 @@ tightening(f) := {
 # An exemption rule ends with the condition it tolerated. Two cases, both proposed here and applied by Governance only
 # once the backend confirms the action on that same resource lifetime:
 #   RETIRED     the plan deletes the resource: its lifetime ends and nothing of it is grandfathered any more;
-#   REMEDIATED  the plan updates the resource and no rule reports the exempted constraint on it any more (enforced or
-#               in shadow), although the policy is still part of the evaluated release: the resource became compliant.
+#   REMEDIATED  the plan updates the exempted property of the resource and no rule reports the constraint on it any
+#               more (enforced or in shadow), although the policy is still part of the evaluated release: the resource
+#               became compliant. An update that does not set that property proves nothing about it.
 # A rule whose policy is not in the catalogue is left alone: its silence proves nothing.
 retirements(all_findings, catalog_ids) := deleted_resource | remediated(all_findings, catalog_ids)
 
@@ -218,6 +219,7 @@ remediated(all_findings, catalog_ids) := {u |
 	some a in input.plan.actions
 	acts_on(a, x)
 	a.operation == "UPDATE"
+	sets(a, x.propertyPath)
 	not still_reported(x, all_findings)
 	u := {
 		"grantId": x.id,
@@ -227,10 +229,16 @@ remediated(all_findings, catalog_ids) := {u |
 	}
 }
 
+# The payload key that carries a property: "/partitions" is "partitions", "/configuration/retention.ms" is
+# "config.retention.ms".
+payload_key(path) := replace(trim_prefix(path, "/"), "configuration/", "config.")
+
+sets(a, path) if h.prop(a, payload_key(path)) != null
+
 acts_on(a, x) if {
 	x.status == "ACTIVE"
 	x.teamId == h.team_id
-	a.resource.type == x.resourceType
+	h.rtype(a) == x.resourceType
 	a.resource.key == x.resourceKey
 	a.resource.incarnationId == x.incarnationId
 }

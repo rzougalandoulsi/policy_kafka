@@ -1,5 +1,5 @@
 {
-  "contractVersion": 3,
+  "contractVersion": 4,
   "evaluation": {
     "id": "eval-fixture",
     "stage": "ACTION_PLAN",
@@ -125,16 +125,14 @@
       "repositoryId": "repo-orders",
       "ownerTeamId": "team-a"
     },
-    "actionFacts": {
-      "delete-team-a.old": {
-        "before": {
-          "name": "team-a.old",
-          "partitions": 6
-        },
-        "after": null
+    "usage": {
+      "TOPIC_PARTITIONS": {
+        "scope": "ENV:production",
+        "before": 48,
+        "after": 42,
+        "executionPeak": 48
       }
-    },
-    "usage": {}
+    }
   },
   "plan": {
     "id": "plan-fixture",
@@ -146,12 +144,12 @@
         "operation": "DELETE",
         "actionType": "TOPIC_DELETE",
         "resource": {
-          "type": "TOPIC",
           "key": "production/team-a.old",
           "name": "team-a.old",
           "incarnationId": "inc-old"
         },
         "payload": {
+          "resourceType": "TOPIC",
           "name": "team-a.old"
         },
         "dependsOn": []

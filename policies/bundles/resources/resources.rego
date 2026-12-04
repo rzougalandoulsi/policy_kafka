@@ -17,7 +17,7 @@ missing_context := h.missing_parameters([
 	["rbac", "allowedRoles"], ["rbac", "forbiddenRoles"],
 ])
 
-contract_version := "3.0"
+contract_version := "4.0"
 
 catalog := [
 	{"policyId": "RBAC_ROLE_ALLOWED", "bundle": "resources", "kind": "VIOLATION", "section": "rbac", "severity": "DENY", "bypassable": true, "stages": ["MANIFEST"], "resourceType": "RBAC", "semanticsVersion": "1", "constraintKey": "ALLOWED_ROLE", "acceptedGrantKinds": ["PRINCIPAL_EXCEPTION"], "legacyComparisonStrategy": "NOT_EXEMPTABLE", "evaluationScope": "RESOURCE", "description": "Only roles on rbac.allowedRoles may be requested."},

@@ -1,6 +1,6 @@
 package governance.core.lib
 
-# Shared helpers (Rego v1, input contract 3.0). Every bundle carries an identical copy under its own root because a
+# Shared helpers (Rego v1, input contract 4.0). Every bundle carries an identical copy under its own root because a
 # bundle must compile on its own (cross-bundle function calls do not compile). scripts/check-lib-sync.sh keeps the
 # copies equal.
 
@@ -63,11 +63,10 @@ actions contains a if {
 	some a in input.plan.actions
 }
 
-# Confirmed state before and effective state after one action, as supplied by the Orchestrator. Undefined when the
-# fact is absent: core reports that as missing context, so a rule that cannot read a fact never hides a finding.
-after(a) := input.facts.actionFacts[a.actionId].after
-
-before(a) := input.facts.actionFacts[a.actionId].before
+# An action is a verb (CREATE, UPDATE, DELETE), the identity of the resource and a payload. The payload names the
+# resource type. Undefined when it does not: core reports that as missing context, so a rule that cannot tell what an
+# action targets never hides a finding.
+rtype(a) := a.payload.resourceType
 
 resource_key(name) := sprintf("%s/%s", [env, name])
 
@@ -114,8 +113,8 @@ declared(rtype, name) := {
 # Subject of a finding about one executable action.
 acted(a) := {
 	"subjectKind": "RESOURCE",
-	"subjectKey": sprintf("%s:%s", [a.resource.type, a.resource.key]),
-	"resourceType": a.resource.type,
+	"subjectKey": sprintf("%s:%s", [rtype(a), a.resource.key]),
+	"resourceType": rtype(a),
 	"resourceKey": a.resource.key,
 	"incarnationId": object.get(a.resource, "incarnationId", null),
 	"operation": a.operation,
@@ -129,13 +128,10 @@ grant_kinds(operation) := ["PRINCIPAL_EXCEPTION"] if operation == "CREATE"
 
 grant_kinds(operation) := ["PRINCIPAL_EXCEPTION", "RESOURCE_LEGACY"] if operation != "CREATE"
 
-# One property of the confirmed ("before") or effective ("after") state of an action; null when the state or the
-# property is absent. `path` is a key or an array of keys.
-fact(a, side, path) := v if {
-	doc := input.facts.actionFacts[a.actionId][side]
-	is_object(doc)
-	v := object.get(doc, path, null)
-} else := null
+# One property an action sets, read from its payload; null when the action does not set it. Payload values are
+# strings ("12"), topic configuration keys are prefixed ("config.retention.ms"). No confirmed or resulting state comes
+# with an action: an update is judged on what it sets.
+prop(a, key) := object.get(a.payload, key, null)
 
 number(x) := x if is_number(x)
 

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://itland.com/governance/opa/decision/3.0",
-  "title": "Final decision, contract 3.0",
+  "$id": "https://itland.com/governance/opa/decision/4.0",
+  "title": "Final decision, contract 4.0",
   "description": "result of data.governance.core.evaluation.decision. ERROR is never produced by OPA; Governance records it for technical failures.",
   "type": "object",
   "additionalProperties": false,
@@ -254,7 +254,7 @@
   ],
   "properties": {
     "contractVersion": {
-      "const": 3
+      "const": 4
     },
     "evaluationComplete": {
       "type": "boolean",

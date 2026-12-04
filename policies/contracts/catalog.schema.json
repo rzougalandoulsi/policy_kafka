@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://itland.com/governance/opa/catalog/3.0",
-  "title": "Governance policy catalogue entry, contract 3.0",
+  "$id": "https://itland.com/governance/opa/catalog/4.0",
+  "title": "Governance policy catalogue entry, contract 4.0",
   "description": "Shape of every entry of data.governance.core.policy_catalog (the concatenation of each bundle's catalog). Governance serves it through GET /api/v1/admin/policies. Grant eligibility is defined here, by the policy release: acceptedGrantKinds is the superset for the policy and the rule narrows it per operation (a CREATE never accepts RESOURCE_LEGACY). bypassable is kept for the admin console and equals 'accepts at least one grant kind'.",
   "type": "array",
   "items": {

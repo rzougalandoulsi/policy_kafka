@@ -1,5 +1,5 @@
 {
-  "contractVersion": 3,
+  "contractVersion": 4,
   "evaluation": {
     "id": "eval-fixture",
     "stage": "ACTION_PLAN",
@@ -125,30 +125,14 @@
       "repositoryId": "repo-orders",
       "ownerTeamId": "team-a"
     },
-    "actionFacts": {
-      "create-team-a.bulk-1": {
-        "before": null,
-        "after": {
-          "name": "team-a.bulk-1",
-          "partitions": 40
-        }
-      },
-      "create-team-a.bulk-2": {
-        "before": null,
-        "after": {
-          "name": "team-a.bulk-2",
-          "partitions": 40
-        }
-      },
-      "create-team-a.bulk-3": {
-        "before": null,
-        "after": {
-          "name": "team-a.bulk-3",
-          "partitions": 40
-        }
+    "usage": {
+      "TOPIC_PARTITIONS": {
+        "scope": "ENV:staging",
+        "before": 60,
+        "after": 180,
+        "executionPeak": 180
       }
-    },
-    "usage": {}
+    }
   },
   "plan": {
     "id": "plan-fixture",
@@ -160,12 +144,12 @@
         "operation": "CREATE",
         "actionType": "TOPIC_CREATE",
         "resource": {
-          "type": "TOPIC",
           "key": "staging/team-a.bulk-1",
           "name": "team-a.bulk-1",
           "incarnationId": null
         },
         "payload": {
+          "resourceType": "TOPIC",
           "name": "team-a.bulk-1",
           "partitions": "40"
         },
@@ -176,12 +160,12 @@
         "operation": "CREATE",
         "actionType": "TOPIC_CREATE",
         "resource": {
-          "type": "TOPIC",
           "key": "staging/team-a.bulk-2",
           "name": "team-a.bulk-2",
           "incarnationId": null
         },
         "payload": {
+          "resourceType": "TOPIC",
           "name": "team-a.bulk-2",
           "partitions": "40"
         },
@@ -192,12 +176,12 @@
         "operation": "CREATE",
         "actionType": "TOPIC_CREATE",
         "resource": {
-          "type": "TOPIC",
           "key": "staging/team-a.bulk-3",
           "name": "team-a.bulk-3",
           "incarnationId": null
         },
         "payload": {
+          "resourceType": "TOPIC",
           "name": "team-a.bulk-3",
           "partitions": "40"
         },

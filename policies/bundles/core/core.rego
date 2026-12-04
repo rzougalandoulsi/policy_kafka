@@ -2,7 +2,7 @@ package governance.core
 
 import data.governance.core.authz
 
-# Composition of the six independently versioned bundles (contract 3.0). The evaluation documents Governance queries
+# Composition of the six independently versioned bundles (contract 4.0). The evaluation documents Governance queries
 # live in governance.core.evaluation; this package only says which bundles are loaded and whether the set is usable.
 # Core references the five domain bundles dynamically (never imports them), so a missing or incompatible bundle shows
 # up as `ready == false` instead of a compile error.
@@ -10,7 +10,7 @@ import data.governance.core.authz
 # Core must not define rules named violations, approval_requirements, deferred_checks, missing_context or catalog in
 # this package: data.governance[ns].<name> would then refer back to core and OPA rejects the composition as recursive.
 
-contract_version := "3.0"
+contract_version := "4.0"
 
 required := ["manifests", "naming", "quotas", "resources", "changes"]
 

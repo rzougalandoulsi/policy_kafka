@@ -51,7 +51,7 @@ missing_context := h.missing_parameters([
 	["rbac", "sensitiveRoles"],
 ])
 
-contract_version := "3.0"
+contract_version := "4.0"
 
 catalog := [
 	{"policyId": "TOPIC_DELETE_RESTRICTED", "bundle": "changes", "kind": "VIOLATION", "section": "destructive", "severity": "DENY", "bypassable": true, "stages": ["ACTION_PLAN"], "resourceType": "TOPIC", "semanticsVersion": "1", "constraintKey": "ENVIRONMENT_ALLOWED", "acceptedGrantKinds": ["PRINCIPAL_EXCEPTION"], "legacyComparisonStrategy": "NOT_EXEMPTABLE", "evaluationScope": "RESOURCE", "description": "Topic deletion is only allowed in destructive.topicDeleteAllowedEnvironments."},

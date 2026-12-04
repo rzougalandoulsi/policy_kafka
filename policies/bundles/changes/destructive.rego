@@ -19,6 +19,6 @@ violations contains h.finding(object.union(h.acted(a), {
 })) if {
 	some a in h.actions
 	a.operation == "DELETE"
-	r := restricted[a.resource.type]
+	r := restricted[h.rtype(a)]
 	not h.env in h.config.destructive[r.parameter]
 }

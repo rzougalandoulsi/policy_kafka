@@ -2,7 +2,7 @@ package governance.quotas
 
 import data.governance.quotas.lib as h
 
-# Team quotas (input contract 3.0). Governance supplies the effective limit of every metric
+# Team quotas (input contract 4.0). Governance supplies the effective limit of every metric
 # (configuration.quotas[metric]); the usage facts say what the team consumes before the change, after it, and at the
 # worst moment of its execution (removals are not credited before they are confirmed). A metric without a limit is not
 # checked; a limit without usage facts is missing context at the plan stage, never an unlimited quota.
@@ -26,21 +26,6 @@ violations contains h.finding({
 	worst > q.limit
 }
 
-# Partitions a topic action adds: all of them for a creation, the increase for an update.
-added(a) := after - before if {
-	a.resource.type == "TOPIC"
-	a.operation in {"CREATE", "UPDATE"}
-	after := h.number(h.fact(a, "after", "partitions"))
-	after != null
-	before := confirmed_partitions(a)
-	after > before
-}
-
-confirmed_partitions(a) := n if {
-	n := h.number(h.fact(a, "before", "partitions"))
-	n != null
-} else := 0
-
 # MAX_PARTITIONS_PER_PLAN: partitions added by one plan
 violations contains h.finding({
 	"policyId": "MAX_PARTITIONS_PER_PLAN",
@@ -49,23 +34,34 @@ violations contains h.finding({
 	"subjectKey": input.request.repositoryId,
 	"resourceType": "PLAN",
 	"grantKinds": h.ordinary_grant_kind,
-	"message": sprintf("plan creates %d partitions, maximum is %d", [total, h.limit("maxPartitionsPerPlan")]),
-	"details": {"resourceName": input.plan.id, "proposed": total, "limit": h.limit("maxPartitionsPerPlan")},
+	"message": sprintf("plan creates %d partitions, maximum is %d", [partitions_added, h.limit("maxPartitionsPerPlan")]),
+	"details": {"resourceName": input.plan.id, "proposed": partitions_added, "limit": h.limit("maxPartitionsPerPlan")},
 }) if {
 	h.stage_plan
-	total := sum([added(a) | some a in h.actions])
-	total > h.limit("maxPartitionsPerPlan")
+	partitions_added > h.limit("maxPartitionsPerPlan")
+}
+
+# Partitions the plan adds, read from the usage facts: the peak of the execution is the confirmed usage plus every
+# allocation of the plan, removals not credited. The actions cannot tell: an update says how many partitions the topic
+# gets, not how many it had.
+partitions_added := u.executionPeak - u.before if {
+	u := input.facts.usage.TOPIC_PARTITIONS
+}
+
+usage_missing contains "usage:TOPIC_PARTITIONS" if {
+	h.stage_plan
+	not is_object(object.get(input.facts, ["usage", "TOPIC_PARTITIONS"], null))
 }
 
 # ---- bundle contract
 
-contract_version := "3.0"
+contract_version := "4.0"
 
 approval_requirements := set()
 
 deferred_checks := h.deferred(catalog)
 
-missing_context := h.missing_parameters([["limits", "maxPartitionsPerPlan"]])
+missing_context := h.missing_parameters([["limits", "maxPartitionsPerPlan"]]) | usage_missing
 
 catalog := [
 	{"policyId": "TEAM_QUOTA_EXCEEDED", "bundle": "quotas", "kind": "VIOLATION", "section": "limits", "severity": "DENY", "bypassable": true, "stages": ["MANIFEST", "ACTION_PLAN"], "resourceType": "QUOTA", "semanticsVersion": "1", "constraintKey": "*", "acceptedGrantKinds": ["PRINCIPAL_EXCEPTION"], "legacyComparisonStrategy": "NOT_EXEMPTABLE", "evaluationScope": "TEAM", "description": "Team usage after the change, and at the peak of its execution, must stay within the team's quota for every limited metric."},

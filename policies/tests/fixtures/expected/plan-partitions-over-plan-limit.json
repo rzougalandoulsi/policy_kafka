@@ -28,7 +28,7 @@
       "subjectKind": "REPOSITORY"
     }
   ],
-  "contractVersion": 3,
+  "contractVersion": 4,
   "deferredChecks": [],
   "evaluatedPolicyGroups": [
     "core",

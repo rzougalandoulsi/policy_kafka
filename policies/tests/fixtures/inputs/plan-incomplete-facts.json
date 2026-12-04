@@ -1,5 +1,5 @@
 {
-  "contractVersion": 3,
+  "contractVersion": 4,
   "evaluation": {
     "id": "eval-fixture",
     "stage": "ACTION_PLAN",
@@ -125,16 +125,14 @@
       "repositoryId": "repo-orders",
       "ownerTeamId": "team-a"
     },
-    "actionFacts": {
-      "create-team-a.events": {
-        "before": null,
-        "after": {
-          "name": "team-a.events",
-          "partitions": 12
-        }
+    "usage": {
+      "TOPIC_PARTITIONS": {
+        "scope": "ENV:development",
+        "before": 120,
+        "after": 132,
+        "executionPeak": 132
       }
     },
-    "usage": {},
     "missing": [
       "partitions:development/team-a.seeded"
     ]
@@ -149,12 +147,12 @@
         "operation": "CREATE",
         "actionType": "TOPIC_CREATE",
         "resource": {
-          "type": "TOPIC",
           "key": "development/team-a.events",
           "name": "team-a.events",
           "incarnationId": null
         },
         "payload": {
+          "resourceType": "TOPIC",
           "name": "team-a.events",
           "partitions": "12"
         },

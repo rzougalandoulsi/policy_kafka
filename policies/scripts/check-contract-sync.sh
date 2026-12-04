@@ -7,7 +7,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 other="../contracts/opa"
 if [ ! -d "$other" ]; then echo "contract sync: no sibling Governance copy, skipped"; exit 0; fi
 status=0
-for f in catalog.schema.json v3/input.schema.json v3/detection.schema.json v3/decision.schema.json; do
+for f in catalog.schema.json v4/input.schema.json v4/detection.schema.json v4/decision.schema.json; do
   if ! cmp -s "contracts/$f" "$other/$f"; then echo "contracts/$f differs from $other/$f"; status=1; fi
 done
 [ $status -eq 0 ] && echo "contracts in sync with ../contracts/opa"

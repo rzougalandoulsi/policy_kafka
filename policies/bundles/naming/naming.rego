@@ -2,21 +2,19 @@ package governance.naming
 
 import data.governance.naming.lib as h
 
-# Topic names (input contract 3.0). Every declared topic is checked while the manifest is admitted, so a new
-# non-compliant name is refused early. At the plan stage the effective name of every created or updated topic is
-# checked again against the facts the Orchestrator supplied; only there can an existing topic keep an exempted name.
+# Topic names (input contract 4.0). Every declared topic is checked while the manifest is admitted, so a new
+# non-compliant name is refused early. At the plan stage the name of the topic every creation or update targets is
+# checked again; only there can an existing topic keep an exempted name.
 
-named contains object.union(h.declared("TOPIC", t.name), {"name": t.name, "confirmed": null, "grantKinds": h.both_grant_kinds}) if {
+named contains object.union(h.declared("TOPIC", t.name), {"name": t.name, "grantKinds": h.both_grant_kinds}) if {
 	h.stage_manifest
 	some t in input.manifest.topics
 }
 
-named contains object.union(h.acted(a), {"name": name, "confirmed": h.fact(a, "before", "name"), "grantKinds": h.grant_kinds(a.operation)}) if {
+named contains object.union(h.acted(a), {"name": h.action_name(a), "grantKinds": h.grant_kinds(a.operation)}) if {
 	some a in h.actions
-	a.resource.type == "TOPIC"
+	h.rtype(a) == "TOPIC"
 	a.operation in {"CREATE", "UPDATE"}
-	name := h.fact(a, "after", "name")
-	name != null
 }
 
 spec(s, policy_id, constraint, msg) := object.union(s, {
@@ -24,7 +22,7 @@ spec(s, policy_id, constraint, msg) := object.union(s, {
 	"constraintKey": constraint,
 	"propertyPath": "/name",
 	"message": msg,
-	"details": {"resourceName": s.name, "proposed": s.name, "confirmed": s.confirmed, "legacyStrategy": "PRESERVE_EXACT"},
+	"details": {"resourceName": s.name, "proposed": s.name, "legacyStrategy": "PRESERVE_EXACT"},
 })
 
 # TOPIC_NAME_PATTERN: every topic name must match the configured pattern.
@@ -59,7 +57,7 @@ prefix_list := concat(", ", h.team_prefixes("TOPIC")) if count(h.team_prefixes("
 
 # ---- bundle contract
 
-contract_version := "3.0"
+contract_version := "4.0"
 
 approval_requirements := set()
 
