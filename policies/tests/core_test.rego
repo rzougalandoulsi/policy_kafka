@@ -12,7 +12,7 @@ test_ready_with_all_bundles if {
 test_clean_manifest_is_complete_and_allowed if {
 	d := f.decide(f.request("development", [f.topic("team-a.orders", 6)], []))
 	d.outcome == "ALLOW"
-	d.contractVersion == 3
+	d.contractVersion == 4
 	d.evaluationComplete == true
 	d.evaluatedPolicyGroups == ["core", "manifests", "naming", "quotas", "resources", "changes"]
 	count(d.missingContext) == 0
@@ -35,7 +35,7 @@ test_incompatible_contract_major_is_incomplete if {
 }
 
 test_minor_contract_difference_is_compatible if {
-	core.ready with data.governance.resources.contract_version as "3.7"
+	core.ready with data.governance.resources.contract_version as "4.7"
 }
 
 test_admin_role_is_never_exemptable if {
@@ -67,19 +67,24 @@ test_incomplete_facts_fail_closed if {
 	{"facts.complete", "partitions:development/x"} & {m | some m in d.missingContext} == {"facts.complete", "partitions:development/x"}
 }
 
-test_missing_action_facts_fail_closed if {
-	inp := f.plan("development", [f.create_topic("team-a.orders", 6), f.update_topic("team-a.old", "inc-1", {}, {})])
-	without := json.remove(inp, ["/facts/actionFacts/create-team-a.orders", "/facts/actionFacts/update-team-a.old/before"])
-	d := f.decide(without)
+test_action_without_resource_type_fails_closed if {
+	inp := f.plan("development", [f.create_topic("team-a.orders", 6), f.update_topic("team-a.old", "inc-1", {})])
+	d := f.decide(json.remove(inp, ["/plan/actions/0/payload/resourceType"]))
 	d.outcome == "DENY"
-	"actionFacts:create-team-a.orders" in d.missingContext
-	"after:create-team-a.orders" in d.missingContext
-	"before:update-team-a.old" in d.missingContext
+	d.evaluationComplete == false
+	d.missingContext == ["resourceType:create-team-a.orders"]
+}
+
+# An action carries no confirmed or resulting state: a plan is complete with the actions alone.
+test_actions_need_no_state_facts if {
+	d := f.decide(f.plan("development", [f.create_topic("team-a.orders", 6), f.update_topic("team-a.old", "inc-1", {"partitions": "8"}), f.delete_topic("team-a.gone")]))
+	d.evaluationComplete == true
+	d.outcome == "ALLOW"
 }
 
 test_unknown_operation_fails_closed if {
 	step := f.create_topic("team-a.orders", 6)
-	odd := object.union(step, {"action": object.union(step.action, {"operation": "RENAME"})})
+	odd := object.union(step, {"operation": "RENAME"})
 	"operation:create-team-a.orders" in f.decide(f.plan("development", [odd])).missingContext
 }
 

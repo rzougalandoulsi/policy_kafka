@@ -95,7 +95,7 @@ test_exception_never_waives_an_approval if {
 
 legacy_name := f.exemption("rule-1", "legacy-orders", "inc-1", "AUTHORIZED_PREFIX_REQUIRED", "AUTHORIZED_PREFIX", "/name", "PRESERVE_EXACT", "legacy-orders")
 
-update_legacy := f.plan("development", [f.update_topic("legacy-orders", "inc-1", {"partitions": 6}, {"partitions": 8})])
+update_legacy := f.plan("development", [f.update_topic("legacy-orders", "inc-1", {"partitions": "8"})])
 
 # A05 / T05: an existing non-compliant name is kept under its exact exemption, and only that finding is exempted.
 test_existing_name_is_preserved_by_its_exemption if {
@@ -108,7 +108,7 @@ test_existing_name_is_preserved_by_its_exemption if {
 }
 
 test_exemption_covers_only_its_own_constraint if {
-	both := f.plan("development", [f.update_topic("Legacy_Orders", "inc-1", {"partitions": 6}, {"partitions": 8})])
+	both := f.plan("development", [f.update_topic("Legacy_Orders", "inc-1", {"partitions": "8"})])
 	rule := f.exemption("rule-1", "Legacy_Orders", "inc-1", "AUTHORIZED_PREFIX_REQUIRED", "AUTHORIZED_PREFIX", "/name", "PRESERVE_EXACT", "Legacy_Orders")
 	d := f.decide(exempt(both, [rule]))
 	d.outcome == "DENY"
@@ -119,7 +119,7 @@ test_exemption_covers_only_its_own_constraint if {
 test_recreated_resource_gets_no_legacy_exemption if {
 	recreated := f.plan("development", [f.create_topic("legacy-orders", 6)])
 	f.decide(exempt(recreated, [legacy_name])).outcome == "DENY"
-	other_lifetime := f.plan("development", [f.update_topic("legacy-orders", "inc-2", {"partitions": 6}, {"partitions": 8})])
+	other_lifetime := f.plan("development", [f.update_topic("legacy-orders", "inc-2", {"partitions": "8"})])
 	f.decide(exempt(other_lifetime, [legacy_name])).outcome == "DENY"
 }
 
@@ -134,23 +134,20 @@ test_exemption_must_be_in_force_and_of_this_team if {
 
 retention_rule(tolerated_days) := f.exemption("rule-2", "team-a.audit", "inc-7", "TOPIC_RETENTION_LIMIT", "MAX_RETENTION", "/configuration/retention.ms", "MAXIMUM_BOUND", tolerated_days * f.day)
 
-retention_change(from_days, to_days) := f.plan("development", [f.update_topic(
-	"team-a.audit", "inc-7",
-	{"partitions": 6, "configuration": {"retention.ms": sprintf("%d", [from_days * f.day])}},
-	{"partitions": 6, "configuration": {"retention.ms": sprintf("%d", [to_days * f.day])}},
-)])
+retention_change(to_days) := f.plan("development", [f.update_topic("team-a.audit", "inc-7", f.retention_patch(to_days))])
 
-# A07 / T06 / T07: 30 to 20 days is an improvement; 20 back to 25 is a regression.
+# A07 / T06 / T07: under a 30-day allowance 20 days is an improvement. The allowance is the bound: once it is tightened
+# to 20 days, 25 days is a regression.
 test_legacy_retention_may_improve_but_not_regress if {
-	improved := f.decide(exempt(retention_change(30, 20), [retention_rule(30)]))
+	improved := f.decide(exempt(retention_change(20), [retention_rule(30)]))
 	improved.outcome == "ALLOW"
 	improved.proposedExemptionUpdates == [{
 		"grantId": "rule-2", "grantRevision": 4, "transition": "TIGHTEN", "newToleratedCondition": 20 * f.day,
 		"confirmWhen": {"actionId": "update-team-a.audit", "incarnationId": "inc-7", "propertyPath": "/configuration/retention.ms", "value": 20 * f.day},
 	}]
-	f.decide(exempt(retention_change(20, 25), [retention_rule(30)])).outcome == "DENY"
-	f.decide(exempt(retention_change(20, 25), [retention_rule(20)])).outcome == "DENY"
-	unchanged := f.decide(exempt(retention_change(30, 30), [retention_rule(30)]))
+	f.decide(exempt(retention_change(25), [retention_rule(30)])).outcome == "ALLOW"
+	f.decide(exempt(retention_change(25), [retention_rule(20)])).outcome == "DENY"
+	unchanged := f.decide(exempt(retention_change(30), [retention_rule(30)]))
 	unchanged.outcome == "ALLOW"
 	count(unchanged.proposedExemptionUpdates) == 0
 }
@@ -158,7 +155,7 @@ test_legacy_retention_may_improve_but_not_regress if {
 # A09: the plan brings the retention under the limit. No rule reports the constraint any more, so the exemption rule is
 # proposed for remediation, to be applied once the backend confirms that update on that lifetime.
 test_a_plan_that_makes_the_resource_compliant_proposes_remediation if {
-	compliant := f.decide(exempt(retention_change(30, 1), [retention_rule(30)]))
+	compliant := f.decide(exempt(retention_change(1), [retention_rule(30)]))
 	compliant.outcome == "ALLOW"
 	compliant.proposedExemptionUpdates == [{
 		"grantId": "rule-2", "grantRevision": 4, "transition": "REMEDIATED",
@@ -167,11 +164,11 @@ test_a_plan_that_makes_the_resource_compliant_proposes_remediation if {
 
 	# Another lifetime of the same name, another resource, or a policy the release no longer carries: nothing is proposed.
 	other_lifetime := f.exemption("rule-2", "team-a.audit", "inc-8", "TOPIC_RETENTION_LIMIT", "MAX_RETENTION", "/configuration/retention.ms", "MAXIMUM_BOUND", 30 * f.day)
-	count(f.decide(exempt(retention_change(30, 1), [other_lifetime])).proposedExemptionUpdates) == 0
+	count(f.decide(exempt(retention_change(1), [other_lifetime])).proposedExemptionUpdates) == 0
 	other_resource := f.exemption("rule-2", "team-a.other", "inc-7", "TOPIC_RETENTION_LIMIT", "MAX_RETENTION", "/configuration/retention.ms", "MAXIMUM_BOUND", 30 * f.day)
-	count(f.decide(exempt(retention_change(30, 1), [other_resource])).proposedExemptionUpdates) == 0
+	count(f.decide(exempt(retention_change(1), [other_resource])).proposedExemptionUpdates) == 0
 	unknown_policy := f.exemption("rule-2", "team-a.audit", "inc-7", "POLICY_NO_LONGER_SHIPPED", "MAX_RETENTION", "/configuration/retention.ms", "MAXIMUM_BOUND", 30 * f.day)
-	count(f.decide(exempt(retention_change(30, 1), [unknown_policy])).proposedExemptionUpdates) == 0
+	count(f.decide(exempt(retention_change(1), [unknown_policy])).proposedExemptionUpdates) == 0
 }
 
 # Deleting the resource ends its lifetime: every rule of that lifetime is proposed for retirement.
@@ -185,22 +182,27 @@ test_deleting_the_resource_proposes_retiring_its_exemption_rules if {
 	}]
 }
 
-# A08: an out-of-band change to 35 days does not enlarge the 30-day allowance.
+# A08: whatever the resource was changed to out of band, the 30-day allowance is not enlarged.
 test_drift_does_not_enlarge_the_exemption if {
-	f.decide(exempt(retention_change(35, 33), [retention_rule(30)])).outcome == "DENY"
-	f.decide(exempt(retention_change(35, 30), [retention_rule(30)])).outcome == "ALLOW"
+	f.decide(exempt(retention_change(33), [retention_rule(30)])).outcome == "DENY"
+	f.decide(exempt(retention_change(30), [retention_rule(30)])).outcome == "ALLOW"
+}
+
+# An update that does not set the exempted property proves nothing about it: the rule is neither used nor remediated.
+test_update_of_another_property_leaves_the_exemption_alone if {
+	d := f.decide(exempt(f.plan("development", [f.update_topic("team-a.audit", "inc-7", {"partitions": "8"})]), [retention_rule(30)]))
+	d.outcome == "ALLOW"
+	count(d.exemptedFindings) == 0
+	count(d.proposedExemptionUpdates) == 0
 }
 
 test_unlimited_retention_is_never_an_improvement if {
-	inp := f.plan("development", [f.update_topic(
-		"team-a.audit", "inc-7",
-		{"configuration": {"retention.ms": "2592000000"}}, {"configuration": {"retention.ms": "-1"}},
-	)])
+	inp := f.plan("development", [f.update_topic("team-a.audit", "inc-7", {"config.retention.ms": "-1"})])
 	f.decide(exempt(inp, [retention_rule(30)])).outcome == "DENY"
 }
 
 test_a_compliant_value_raises_no_finding if {
-	d := f.decide(exempt(retention_change(30, 7), [retention_rule(30)]))
+	d := f.decide(exempt(retention_change(7), [retention_rule(30)]))
 	d.outcome == "ALLOW"
 	count(d.exemptedFindings) == 0
 }
@@ -227,12 +229,14 @@ strategy(name, tolerated, details) := x if {
 } else := false
 
 test_comparison_strategies if {
-	strategy("MINIMUM_BOUND", 2, {"confirmed": 2, "proposed": 3})
-	not strategy("MINIMUM_BOUND", 2, {"confirmed": 3, "proposed": 2})
-	strategy("PERMISSION_SUBSET", ["read", "write"], {"confirmed": ["read", "write"], "proposed": ["read"]})
-	not strategy("PERMISSION_SUBSET", ["read", "write"], {"confirmed": ["read"], "proposed": ["read", "write"]})
-	not strategy("PERMISSION_SUBSET", ["read"], {"confirmed": ["read", "admin"], "proposed": ["read", "admin"]})
-	not strategy("NOT_EXEMPTABLE", 1, {"confirmed": 1, "proposed": 1})
-	not strategy("PRESERVE_EXACT", "x", {"confirmed": null, "proposed": "x"})
-	not strategy("MAXIMUM_BOUND", 30, {"confirmed": null, "proposed": 20})
+	strategy("PRESERVE_EXACT", "x", {"proposed": "x"})
+	not strategy("PRESERVE_EXACT", "x", {"proposed": "y"})
+	strategy("MAXIMUM_BOUND", 30, {"proposed": 20})
+	not strategy("MAXIMUM_BOUND", 30, {"proposed": 31})
+	not strategy("MAXIMUM_BOUND", 30, {"proposed": null})
+	strategy("MINIMUM_BOUND", 2, {"proposed": 3})
+	not strategy("MINIMUM_BOUND", 3, {"proposed": 2})
+	strategy("PERMISSION_SUBSET", ["read", "write"], {"proposed": ["read"]})
+	not strategy("PERMISSION_SUBSET", ["read"], {"proposed": ["read", "write"]})
+	not strategy("NOT_EXEMPTABLE", 1, {"proposed": 1})
 }

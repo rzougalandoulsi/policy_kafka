@@ -53,11 +53,11 @@ test_environment_restriction if {
 	not "ENV_NAME_RESTRICTION" in f.blocked(f.request("development", [f.topic("team-a.tmp.orders", 6)], []))
 }
 
-# A25 / T27: at the plan stage the effective name supplied by the Orchestrator is checked, for creations and updates.
-test_plan_checks_effective_name_of_created_and_updated_topics if {
+# A25 / T27: at the plan stage the name of the resource each action targets is checked, for creations and updates.
+test_plan_checks_the_name_of_created_and_updated_topics if {
 	inp := f.plan("development", [
 		f.create_topic("other.created", 6),
-		f.update_topic("other.updated", "inc-1", {"partitions": 6}, {"partitions": 6}),
+		f.update_topic("other.updated", "inc-1", {"partitions": "6"}),
 		f.delete_topic("other.deleted"),
 	])
 	keys := {b.resourceKey | some b in f.decide(inp).blockingFindings; b.policyId == "AUTHORIZED_PREFIX_REQUIRED"}
@@ -65,7 +65,7 @@ test_plan_checks_effective_name_of_created_and_updated_topics if {
 }
 
 test_created_topic_accepts_no_legacy_grant if {
-	d := f.detect(f.plan("development", [f.create_topic("other.created", 6), f.update_topic("other.updated", "inc-1", {}, {})]))
+	d := f.detect(f.plan("development", [f.create_topic("other.created", 6), f.update_topic("other.updated", "inc-1", {})]))
 	kinds := {x.operation: x.grantKindsAccepted | some x in d.findings; x.policyId == "AUTHORIZED_PREFIX_REQUIRED"}
 	kinds == {"CREATE": ["PRINCIPAL_EXCEPTION"], "UPDATE": ["PRINCIPAL_EXCEPTION", "RESOURCE_LEGACY"]}
 }

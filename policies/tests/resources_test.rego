@@ -28,18 +28,19 @@ test_unlimited_retention_never_passes if {
 	contains(b.message, "unlimited")
 }
 
-# T27: an update that only patches partitions is still checked on the effective retention.
-test_update_is_checked_on_effective_state if {
-	step := f.update_topic(
-		"team-a.orders", "inc-1",
-		{"partitions": 6, "configuration": {"retention.ms": "2592000000"}},
-		{"partitions": 8, "configuration": {"retention.ms": "2592000000"}},
-	)
-	some b in f.decide(f.plan("development", [step])).blockingFindings
+# An update is judged on what it sets: its payload is a patch and no resulting state comes with the action.
+test_update_is_checked_on_the_properties_it_sets if {
+	some b in f.decide(f.plan("development", [f.update_topic("team-a.orders", "inc-1", f.retention_patch(30))])).blockingFindings
 	b.policyId == "TOPIC_RETENTION_LIMIT"
 	b.operation == "UPDATE"
 	b.details.proposed == 30 * f.day
-	b.details.confirmed == 30 * f.day
+	not "confirmed" in object.keys(b.details)
+}
+
+test_update_of_another_property_raises_no_retention_finding if {
+	d := f.decide(f.plan("development", [f.update_topic("team-a.orders", "inc-1", {"partitions": "8"})]))
+	d.outcome == "ALLOW"
+	"MAX_PARTITIONS_PER_TOPIC" in f.blocked(f.plan("development", [f.update_topic("team-a.orders", "inc-1", {"partitions": "24"})]))
 }
 
 test_created_topic_over_partition_limit_at_plan_stage if {

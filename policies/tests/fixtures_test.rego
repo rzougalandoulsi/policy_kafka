@@ -1,6 +1,6 @@
 package governance.fixtures
 
-# Shared builders for the policy tests (excluded from the bundles by build.sh). Shapes follow contracts/v3.
+# Shared builders for the policy tests (excluded from the bundles by build.sh). Shapes follow contracts/v4.
 
 config := {
 	"naming": {
@@ -46,7 +46,7 @@ plan_digest := "2222222222222222222222222222222222222222222222222222222222222222
 day := 86400000
 
 base(stage, env) := {
-	"contractVersion": 3,
+	"contractVersion": 4,
 	"evaluation": {"id": "eval-1", "stage": stage, "phase": "FINAL", "time": time, "expectedPolicyRelease": "test"},
 	"request": {
 		"id": "req-1", "mode": "APPLY", "kind": "MANIFEST_SUBMISSION", "teamId": "team-a", "repositoryId": "repo-a",
@@ -84,56 +84,48 @@ binding(principal, resource, role) := {"principal": principal, "resource": resou
 # Admission of a manifest.
 request(env, topics, rbac) := object.union(base("MANIFEST", env), {"manifest": manifest(topics, rbac)})
 
-# One step of a plan: the executable action with the confirmed state before it and the effective state after it.
-create_topic(name, partitions) := {
-	"action": action(sprintf("create-%s", [name]), "CREATE", "TOPIC", name, null),
-	"before": null,
-	"after": {"name": name, "partitions": partitions},
-}
+# One executable action of a plan: the verb, the identity of the resource and the payload. The payload names the
+# resource type and carries what the action sets, as strings; an update carries only what it changes.
+create_topic(name, partitions) := action(
+	sprintf("create-%s", [name]), "CREATE", "TOPIC", name, null,
+	{"name": name, "partitions": sprintf("%d", [partitions])},
+)
 
-update_topic(name, incarnation, before, after) := {
-	"action": action(sprintf("update-%s", [name]), "UPDATE", "TOPIC", name, incarnation),
-	"before": object.union({"name": name}, before),
-	"after": object.union({"name": name}, after),
-}
+update_topic(name, incarnation, patch) := action(sprintf("update-%s", [name]), "UPDATE", "TOPIC", name, incarnation, patch)
 
-delete_topic(name) := {
-	"action": action(sprintf("delete-%s", [name]), "DELETE", "TOPIC", name, sprintf("inc-%s", [name])),
-	"before": {"name": name, "partitions": 6},
-	"after": null,
-}
+delete_topic(name) := action(sprintf("delete-%s", [name]), "DELETE", "TOPIC", name, sprintf("inc-%s", [name]), {"name": name})
 
-grant_role(principal, resource, role) := {
-	"action": action(sprintf("assign-%s", [role]), "CREATE", "RBAC", sprintf("%s#%s#%s", [principal, resource, role]), null),
-	"before": null,
-	"after": {"name": sprintf("%s#%s#%s", [principal, resource, role]), "principal": principal, "resource": resource, "role": role},
-}
+grant_role(principal, resource, role) := action(
+	sprintf("assign-%s", [role]), "CREATE", "RBAC", sprintf("%s#%s#%s", [principal, resource, role]), null,
+	{"principal": principal, "resource": resource, "role": role},
+)
 
-remove(rtype, name) := {
-	"action": action(sprintf("remove-%s", [name]), "DELETE", rtype, name, sprintf("inc-%s", [name])),
-	"before": {"name": name},
-	"after": null,
-}
+remove(rtype, name) := action(sprintf("remove-%s", [name]), "DELETE", rtype, name, sprintf("inc-%s", [name]), {})
 
-action(id, operation, rtype, name, incarnation) := {
+action(id, operation, rtype, name, incarnation, payload) := {
 	"actionId": id,
 	"operation": operation,
-	"resource": {"type": rtype, "key": sprintf("development/%s", [name]), "name": name, "incarnationId": incarnation},
-	"payload": {},
+	"resource": {"key": sprintf("development/%s", [name]), "name": name, "incarnationId": incarnation},
+	"payload": object.union({"resourceType": rtype}, payload),
 	"dependsOn": [],
 }
 
-# Evaluation of a proposed plan built from steps.
-plan(env, steps) := object.union(base("ACTION_PLAN", env), {
-	"plan": {"id": "plan-1", "digest": plan_digest, "attempt": 1, "actions": [s.action | some s in steps]},
+retention_patch(days) := {"config.retention.ms": sprintf("%d", [days * day])}
+
+# Evaluation of a proposed plan. The team's partition usage is always part of the facts (the plan limit reads it).
+plan(env, actions) := object.union(base("ACTION_PLAN", env), {
+	"plan": {"id": "plan-1", "digest": plan_digest, "attempt": 1, "actions": actions},
 	"facts": {
 		"complete": true,
 		"stateToken": {"opaque": "st-1"},
 		"ownership": {"teamId": "team-a", "repositoryId": "repo-a", "ownerTeamId": "team-a"},
-		"actionFacts": {s.action.actionId: {"before": s.before, "after": s.after} | some s in steps},
-		"usage": {},
+		"usage": {"TOPIC_PARTITIONS": partitions_used(env, 0, 0, 0)},
 	},
 })
+
+partitions_used(env, before, after, peak) := {"scope": sprintf("ENV:%s", [env]), "before": before, "after": after, "executionPeak": peak}
+
+with_usage(inp, before, after, peak) := object.union(inp, {"facts": object.union(inp.facts, {"usage": {"TOPIC_PARTITIONS": partitions_used(inp.request.environmentId, before, after, peak)}})})
 
 with_parameters(inp, patch) := object.union(inp, {"configuration": object.union(inp.configuration, {"parameters": object.union(inp.configuration.parameters, patch)})})
 
