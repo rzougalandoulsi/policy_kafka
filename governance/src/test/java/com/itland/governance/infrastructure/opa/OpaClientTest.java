@@ -23,7 +23,7 @@ class OpaClientTest {
             List.of("core", "manifests", "naming", "quotas", "resources", "changes"),
             Duration.ofMillis(300), Duration.ofMillis(500), 1, Duration.ofMillis(10), true, "t", "3", List.of("3"), "local", null), null, null, null, null);
     OpaClient client = new OpaClient(WebClient.builder(), props);
-    StepVerifier.create(client.detect(Map.of("contractVersion", 3)))
+    StepVerifier.create(client.detect(Map.of("contractVersion", 4)))
         .expectErrorSatisfies(e -> {
           assertThat(e).isInstanceOf(OpaException.class);
           assertThat(((OpaException) e).transientFailure()).isTrue();
