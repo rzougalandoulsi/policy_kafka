@@ -87,7 +87,7 @@ public class ExemptionResolver {
       for (com.itland.governance.domain.request.ProposedPlan.PlannedActionView a : plan.actions()) {
         String operation = a.effectiveOperation();
         if (a.incarnationId() == null || !("UPDATE".equals(operation) || "DELETE".equals(operation))) continue;
-        touched.add(new ResourceExemptionRepository.ResourceRef(a.resourceType(), a.effectiveResourceKey(request.environment()), a.incarnationId()));
+        touched.add(new ResourceExemptionRepository.ResourceRef(a.effectiveResourceType(), a.effectiveResourceKey(request.environment()), a.incarnationId()));
       }
       exemptions.findByResources(request.teamId(), List.copyOf(touched), now).forEach(c -> rules.putIfAbsent(c.rule().id(), c));
     }

@@ -70,13 +70,12 @@ violations contains h.finding(object.union(h.acted(a), {
 	"propertyPath": "/name",
 	"grantKinds": h.grant_kinds(a.operation),
 	"message": sprintf("topic '%s' ...", [name]),
-	"details": {"resourceName": name, "proposed": name, "confirmed": h.fact(a, "before", "name"), "legacyStrategy": "PRESERVE_EXACT"},
+	"details": {"resourceName": name, "proposed": name, "legacyStrategy": "PRESERVE_EXACT"},
 })) if {
 	some a in h.actions
-	a.resource.type == "TOPIC"
+	h.rtype(a) == "TOPIC"
 	a.operation in {"CREATE", "UPDATE"}
-	name := h.fact(a, "after", "name")
-	name != null
+	name := h.action_name(a)
 	not allowed(name)
 }
 ```
@@ -87,9 +86,11 @@ violations contains h.finding(object.union(h.acted(a), {
   one rule on one subject must differ in `constraintKey` or `propertyPath`.
 - **Stage**: `h.actions` is empty outside `ACTION_PLAN`; guard manifest rules with `h.stage_manifest`. List the stages
   in the catalogue entry; a plan-only policy is then declared deferred at admission automatically.
-- **Facts, not payloads**: read `h.fact(a, "after", ...)` and `h.fact(a, "before", ...)`. An update may carry only a
-  patch; the Orchestrator supplies the effective state. A missing fact yields `null`, and core reports it as missing
-  context, so the rule must not turn `null` into "compliant" (compare only after `!= null`).
+- **The payload is all an action says**: `h.rtype(a)` is the resource type it names, `h.prop(a, "partitions")` a
+  property it sets (a string; `h.number` converts; topic configuration keys are `config.<key>`). No confirmed or
+  resulting state of the resource exists in the input. An update carries a patch, so a property it does not set
+  yields `null` and is not judged: compare only after `!= null`, and never read `null` as a value. What needs the
+  state of the team (quotas, partitions a plan adds) reads `input.facts.usage`.
 - **Grants**: `grantKinds` lists what may lift the finding. Omit it for a prohibition nothing can lift;
   `h.ordinary_grant_kind` when only an explicit exception may; `h.grant_kinds(a.operation)` when an existing resource
   may also keep an exempted condition (a `CREATE` never gets the legacy kind). For a legacy-capable rule put the
@@ -147,10 +148,10 @@ Every policy id a bundle can emit has exactly one entry in its `catalog`:
 - Coverage threshold 85 % over `bundles/` (`COVERAGE_THRESHOLD`, Workflow A); `opa test` runs with all six bundles
   loaded, so cross-bundle breakage (a bundle that is no longer `ready`) is caught before any build.
 - **Behaviour fixtures** (`tests/fixtures/inputs/<name>.json` + `tests/fixtures/expected/<name>.json`) are full
-  contract-3.0 inputs with the final decision they must produce. They are evaluated by
+  contract-4.0 inputs with the final decision they must produce. They are evaluated by
   Workflow A against the sources, by Workflow B against the signed artifacts, and by Workflow D against every live
   sidecar, so they are the executable definition of "the release behaves". Add one when a change alters a decision
-  outcome: write the input (it must validate against `contracts/v3/input.schema.json`), run
+  outcome: write the input (it must validate against `contracts/v4/input.schema.json`), run
   `scripts/eval-fixtures.sh --update`, **review the diff of `expected/`** and commit both files. Keep fixtures few
   and meaningful (ten today, one per outcome family). Never update expected files to make a failing check pass
   without understanding the change.

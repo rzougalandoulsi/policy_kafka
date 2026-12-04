@@ -43,10 +43,10 @@ public record GovernanceProperties(
       @DefaultValue("true") boolean verifyRevision,
       /** Shared secret OPA presents when pulling bundles from /internal/opa/bundles. */
       String bundleToken,
-      /** Input contract version OpaInputAssembler produces (contracts/opa/v3/input.schema.json). */
-      @DefaultValue("3") String contractVersion,
+      /** Input contract version OpaInputAssembler produces (contracts/opa/v4/input.schema.json). */
+      @DefaultValue("4") String contractVersion,
       /** Core contract majors this build accepts in decisions; a major bump ships Governance first (both), then policies. */
-      @DefaultValue({"3"}) List<String> supportedContractMajors,
+      @DefaultValue({"4"}) List<String> supportedContractMajors,
       /**
        * {@code local}: ACTIVE bundle versions in the database, served to OPA by Governance, administered through the API.
        * {@code release}: the release manifest at {@code releaseFile} is the only source; OPA pulls pinned revisions from

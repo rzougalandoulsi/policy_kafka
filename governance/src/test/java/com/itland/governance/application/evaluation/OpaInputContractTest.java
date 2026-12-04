@@ -200,6 +200,8 @@ class OpaInputContractTest {
         List.of(new ProposedPlan.PlannedActionView("a1", "", "team-a.orders", "TOPIC_CREATE", Map.of("partitions", "6"), "CREATE",
             "development/team-a.orders", null, List.of())), "evt-1", Instant.EPOCH, facts(), "st-1");
     assertThat(validate(schema("v4/input.schema.json"), OpaInputAssembler.base(context(GovernanceStage.ACTION_PLAN, team(), untyped)))).isNotEmpty();
+    assertThat(untyped.untypedActions()).containsExactly("a1");
+    assertThat(plan(facts()).untypedActions()).isEmpty();
   }
 
   @Test

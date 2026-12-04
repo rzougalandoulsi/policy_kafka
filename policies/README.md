@@ -11,9 +11,9 @@ This directory is laid out as its own repository (`git subtree split --prefix=po
 
 ```
 bundles/<name>/        .manifest (root governance/<name>), *.rego, identical lib.rego per bundle   (core manifests naming quotas resources changes)
-contracts/             v3/{input,detection,decision}.schema.json  catalog.schema.json  release-manifest.schema.json  CHANGELOG.md
+contracts/             v4/{input,detection,decision}.schema.json  catalog.schema.json  release-manifest.schema.json  CHANGELOG.md
 tests/*_test.rego      Rego unit tests over all six bundles (78)
-tests/fixtures/        inputs/*.json (contract 3.0, schema-validated)  expected/*.json (final decision per input)
+tests/fixtures/        inputs/*.json (contract 4.0, schema-validated)  expected/*.json (final decision per input)
 tests/integration/     smoke.sh (opa run --server with signed artifacts), artifactory-standin/ (nginx), publish-local.sh, promote-local.sh, validate-negative.sh
 scripts/               opa.sh install-opa.sh build.sh validate.sh changed-bundles.sh check-*.sh eval-fixtures.sh lint.sh inventory.sh
                        build-release.sh release-manifest.sh assemble-release.sh publish.sh

@@ -68,7 +68,7 @@
     "type": "record",
     "name": "PlannedAction",
     "namespace": "com.itland.platform.avro",
-    "doc": "One immutable step of a proposed execution plan, dispatched unchanged to the Processor once authorized. actionType keeps the Processor Action.type vocabulary; operation is the generic verb policies read.",
+    "doc": "One immutable step of a proposed execution plan, dispatched unchanged to the Processor once authorized: a verb (operation) and a payload. The payload names the resource type (key resourceType) and carries what the action sets; an update carries only what it changes. actionType keeps the Processor Action.type vocabulary.",
     "fields": [
       {
         "name": "actionId",
@@ -77,7 +77,8 @@
       {
         "name": "resourceType",
         "type": "string",
-        "doc": "TOPIC | IDENTITY_POOL | RBAC"
+        "doc": "Deprecated: the resource type is payload.resourceType. Only set by writers that predate it; readers use it when the payload names no type.",
+        "default": ""
       },
       {
         "name": "resourceName",
@@ -93,7 +94,8 @@
           "type": "map",
           "values": "string"
         },
-        "default": {}
+        "default": {},
+        "doc": "String values. resourceType (TOPIC | IDENTITY_POOL | RBAC) is mandatory; the rest is what the action sets, e.g. name, partitions, config.<key>, principal, resource, role."
       },
       {
         "name": "operation",

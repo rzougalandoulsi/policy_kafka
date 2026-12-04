@@ -10,7 +10,7 @@ import java.util.TreeMap;
 
 /**
  * The facts of a PLAN_PROPOSED event as the JSON object stored with the plan and handed to OPA under {@code facts}.
- * The before and after documents arrive as JSON text and are parsed here; nothing is added, derived or dropped.
+ * Documents that arrive as JSON text are parsed here; nothing is added, derived or dropped.
  */
 final class PlanFactsMapper {
 
@@ -35,14 +35,6 @@ final class PlanFactsMapper {
       principal.put("ownerTeamId", p.getOwnerTeamId());
       return principal;
     }).toList());
-    Map<String, Object> actionFacts = new TreeMap<>();
-    facts.getActionFacts().forEach((actionId, f) -> {
-      Map<String, Object> entry = new LinkedHashMap<>();
-      entry.put("before", f.getBefore() == null ? null : json.readMap(f.getBefore()));
-      entry.put("after", f.getAfter() == null ? null : json.readMap(f.getAfter()));
-      actionFacts.put(actionId, entry);
-    });
-    out.put("actionFacts", actionFacts);
     Map<String, Object> unchanged = new TreeMap<>();
     facts.getUnchangedResources().forEach((key, document) -> unchanged.put(key, json.readMap(document)));
     out.put("unchangedResources", unchanged);

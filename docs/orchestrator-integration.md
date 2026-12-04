@@ -62,10 +62,12 @@ The orchestrator simulator implements all of the following (`OrchestratorLogic`,
 the real Orchestrator needs the same behaviour before Governance can use resource exemptions, team-wide quotas from
 facts and recovery. Field-level detail is in `docs/kafka-contract.md`, section "Contract version 2".
 
-1. **Plan with facts.** `PLAN_PROPOSED` carries the executable actions and, separately, the facts: confirmed `before`
-   and effective `after` per action, team-wide usage with the conservative execution peak, ownership, referenced
-   principals. When a fact cannot be resolved, say so (`complete = false`, `missing`); never substitute an empty state.
-2. **Update actions.** An update payload is a patch; the effective after-state is in the facts.
+1. **Plan with facts.** `PLAN_PROPOSED` carries the executable actions and, separately, the facts: team-wide usage
+   with the conservative execution peak (`TOPIC_PARTITIONS` always), ownership, referenced principals. When a fact
+   cannot be resolved, say so (`complete = false`, `missing`); never substitute an empty state.
+2. **Actions.** An action is a verb (`CREATE`, `UPDATE`, `DELETE`) and a payload. The payload names the resource type
+   (`resourceType`) and carries what the action sets; an update payload is a patch. No confirmed state before the
+   action and no resulting state after it is sent, and policies judge an update on the properties it sets.
 3. **Resource incarnation.** Every existing resource has an identifier that changes when the resource is removed and
    created again under the same name. A create reports the new incarnation in its result. Without it Governance never
    applies a legacy exemption. In the simulator the incarnation is a random id assigned on confirmed creation.

@@ -9,7 +9,7 @@ Three services around a Kafka backbone:
 | **Processor** (existing, not implemented here) | Executes actions against Confluent Cloud | private local stand-in (`processor-simulator/`, not in this repository) |
 | **Admin UI** (new) | Browser console for team configuration, policy configuration (incl. shadow mode), Rego bundles and releases, scoped exceptions, approval rules, shadow findings and audit (OIDC login, roles from the token, API stays the enforcer) | `admin-ui/` |
 
-Supporting pieces: `contracts/` (shared Avro schemas and the OPA input/output JSON schemas, contract 3.0), `policies/` (six Rego v1 bundles, tests, fixtures and the CI/publishing tooling of the future `governance-policies` repository, see `policies/README.md`), `deploy/` (Docker Compose with SASL/ACLs, OPA, mock OIDC; Helm charts for OpenShift under `deploy/helm/`), `docs/`.
+Supporting pieces: `contracts/` (shared Avro schemas and the OPA input/output JSON schemas, contract 4.0), `policies/` (six Rego v1 bundles, tests, fixtures and the CI/publishing tooling of the future `governance-policies` repository, see `policies/README.md`), `deploy/` (Docker Compose with SASL/ACLs, OPA, mock OIDC; Helm charts for OpenShift under `deploy/helm/`), `docs/`.
 
 ## Flow
 

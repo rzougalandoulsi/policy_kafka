@@ -349,6 +349,16 @@ public class ManifestEventHandler {
         actions.stream().map(a -> new ProposedPlan.PlannedActionView(a.getActionId(), a.getResourceType(), a.getResourceName(), a.getActionType(), a.getPayload(),
             a.getOperation(), a.getResourceKey(), a.getIncarnationId(), a.getDependsOn())).toList(),
         event.getEventId(), clock.instant(), PlanFactsMapper.toMap(payload.getFacts(), json), payload.getStateToken());
+    List<String> untyped = plan.untypedActions();
+    if (!untyped.isEmpty()) {
+      // An action is a verb and a payload that names the resource type; without it no policy can tell what it targets.
+      log.error("Plan {} for request {} has actions without payload.resourceType: {}", event.getPlanId(), request.id(), untyped);
+      transition(request, RequestStatus.PLAN_REJECTED, "Plan actions name no resource type: " + untyped, event.getEventId(), event.getPlanId(), event.getPlanDigest(), event.getStateVersion());
+      requests.reasonCode(request.id(), "PLAN_CONTRACT_VIOLATION");
+      publisher.enqueueReject(request, event.getPlanId(), event.getPlanDigest(), null, "INVALID_PLAN", List.of());
+      execution.release(request, "PLAN_CONTRACT_VIOLATION");
+      return finished(Outcome.ok("CONTRACT_REJECTED"));
+    }
     plans.upsert(plan);
     Instant now = clock.instant();
     if (requestPlans.findByExternalId(plan.planId()).isEmpty()) {

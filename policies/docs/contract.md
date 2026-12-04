@@ -1,6 +1,6 @@
 # Contract guide: Governance and the policy bundles
 
-The contract is the JSON that crosses the OPA Data API. Since contract 3.0 Governance queries two documents of package
+The contract is the JSON that crosses the OPA Data API. Since contract 3.0 (4.0 for the present action shape) Governance queries two documents of package
 `governance.core.evaluation` for every evaluation, both with `?provenance=true&strict-builtin-errors=true`:
 
 | Call | Document | Returns |
@@ -13,9 +13,9 @@ every rule. The contract is written down as JSON Schemas in `contracts/` and car
 
 | File | Validates | Who checks it |
 |---|---|---|
-| `contracts/v3/input.schema.json` | every `tests/fixtures/inputs/*.json` | Workflow A (`scripts/check-schemas.sh`); Governance's `OpaInputContractTest` validates real `OpaInputAssembler` output against its pinned copy |
-| `contracts/v3/detection.schema.json` | the detection document of every fixture | Workflow A |
-| `contracts/v3/decision.schema.json` | the final document of every fixture and every `expected/*.json` | Workflow A |
+| `contracts/v4/input.schema.json` | every `tests/fixtures/inputs/*.json` | Workflow A (`scripts/check-schemas.sh`); Governance's `OpaInputContractTest` validates real `OpaInputAssembler` output against its pinned copy |
+| `contracts/v4/detection.schema.json` | the detection document of every fixture | Workflow A |
+| `contracts/v4/decision.schema.json` | the final document of every fixture and every `expected/*.json` | Workflow A |
 | `contracts/catalog.schema.json` | the merged catalogue `data.governance.core.policy_catalog` | Workflow A |
 | `contracts/release-manifest.schema.json` | candidate and promotion manifests, `dist/release.json`, the application release files | Workflows A and B, the local build |
 | `contracts/CHANGELOG.md` | the history of the contract | reviewers |
@@ -35,10 +35,10 @@ every rule. The contract is written down as JSON Schemas in `contracts/` and car
   release never mixes majors, core refuses the set. The 2.0 to 3.0 move changes the queried documents themselves, so
   Governance and the bundles switch together (`docs/runbook.md` in policy_kafka, "Contract major bump").
 
-## Input (3.0) in one screen
+## Input (4.0) in one screen
 
 ```
-contractVersion: 3
+contractVersion: 4
 evaluation    {id, stage (MANIFEST | ACTION_PLAN), phase (DETECT | FINAL), time (RFC 3339, set by Governance), expectedPolicyRelease}
 request       {id, mode (APPLY | DRY_RUN), kind, teamId, repositoryId, environmentId, manifestDigest}
 principal     {issuer, subject, authorizedTeamIds[], roles[]}
@@ -47,10 +47,11 @@ configuration {teamRevision, teamStatus, authorizedPrefixes[] {prefix, resourceT
                parameters {naming, rbac, limits, destructive, approvals, team{allowedRoles, environments}},
                enforcement {policyId: enforce | shadow}}
 facts         {complete, missing[], stateToken, ownership {teamId, repositoryId, ownerTeamId},
-               actionFacts {actionId: {before, after}}, unchangedResources{}, principals[],
+               unchangedResources{}, principals[],
                usage {METRIC: {scope, before, after, executionPeak}}, resourceOwners {"TYPE:name": repositoryId}}
 plan          null at MANIFEST; {id, digest, actions[] {actionId, operation (CREATE | UPDATE | DELETE), actionType,
-               resource {type, key, name, incarnationId}, payload, dependsOn[]}} at ACTION_PLAN
+               resource {key, name, incarnationId}, payload {resourceType, ...what the action sets, as strings},
+               dependsOn[]}} at ACTION_PLAN
 manifest      {teamId, repositoryId, environment, topics[], identityPools[], rbac[], schemas[], serviceAccounts[], connectors[], flinkStatements[]}
 exceptions[]          ordinary exceptions selected by Governance {id, revision, policyId, policySemanticsVersion, constraintKey,
                       subjectType (TEAM | PRINCIPAL), subject, scope {environments, repositories, resourceType,
@@ -63,9 +64,12 @@ approvalEvidence[]    {approvalCaseId, requirementId, requirementVersion, target
 
 Everything privileged comes from Governance's own sources (the JWT, the team profile, prefixes and quota tables, the
 Orchestrator's correlated response, the exception and exemption tables, the approval records); bundles never fetch
-anything and a client manifest can supply none of it. `before` is the confirmed state of the resource, `after` its
-effective state once the action is applied: an update that carries only a patch is still judged on every effective
-property. A missing fact is never read as "nothing to check": core reports it in `missingContext`.
+anything and a client manifest can supply none of it. An action is a verb and a payload: the payload names the resource
+type and carries what the action sets (`partitions`, `config.retention.ms`, `role`, ...), as strings. No confirmed
+state before the action and no resulting state after it is part of the input, so an update, whose payload is a patch,
+is judged on the properties it sets and on nothing else. The partitions a plan adds are read from
+`facts.usage.TOPIC_PARTITIONS` (`executionPeak - before`), which every plan must carry. A missing fact, or an action
+whose payload names no resource type, is never read as "nothing to check": core reports it in `missingContext`.
 
 ## Output in one screen
 
@@ -104,10 +108,12 @@ bundle revisions, the ones of the active release. Anything else is recorded as `
 - A policy lists the grant kinds it accepts in the catalogue (`acceptedGrantKinds`); the rule narrows them per
   operation. A `CREATE` never accepts `RESOURCE_LEGACY`. A finding with no accepted kind is a hard denial.
 - A legacy exemption applies only at `ACTION_PLAN`, to the same incarnation, with the strategy the rule declares
-  (`details.legacyStrategy`) and the normalised values it supplies (`details.confirmed`, `details.proposed`):
-  `PRESERVE_EXACT` keeps the tolerated value, `MAXIMUM_BOUND` requires `proposed <= min(confirmed, tolerated)`,
-  `MINIMUM_BOUND` the mirror, `PERMISSION_SUBSET` no element outside the confirmed and tolerated sets.
-- While the manifest is admitted there is no incarnation and no before/after. A denial that an active exemption names is
+  (`details.legacyStrategy`) and the normalised value it supplies (`details.proposed`): `PRESERVE_EXACT` keeps the
+  tolerated value, `MAXIMUM_BOUND` requires `proposed <= tolerated`, `MINIMUM_BOUND` the mirror, `PERMISSION_SUBSET`
+  no element outside the tolerated set. The tolerated value is the bound; Governance tightens it each time a
+  confirmed execution improves it. An update that does not set the exempted property raises no finding on it and
+  proposes no remediation.
+- While the manifest is admitted there is no incarnation yet. A denial that an active exemption names is
   then deferred to the plan stage (`deferredChecks`) instead of refusing a possibly grandfathered resource.
 - Who may approve, how many and for how long is a policy parameter: `approvals.requirements[policyId]` over
   `approvals.defaults` (`eligibleGroups`, `quorum`, `requesterMayApprove`, `expiresAfterSeconds`), with conservative

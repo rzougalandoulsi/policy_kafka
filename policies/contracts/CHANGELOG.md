@@ -7,6 +7,19 @@ renamed or removed fields bump the major. A major bump ships Governance first (i
 (`contracts/opa/` in policy_kafka, packaged in the contracts jar); `scripts/check-contract-sync.sh` keeps both copies
 equal while the two code bases share one repository.
 
+## 4.0 (2026-12-03)
+Breaking: an action is a verb and a payload, with no state of its resource. Schemas moved to `v4/`.
+- `facts.actionFacts` (`before` and `after` per action) is removed and no longer required at the plan stage.
+- `plan.actions[].resource.type` is removed; `plan.actions[].payload.resourceType` is required. Payload values are
+  strings (`partitions: "12"`, `config.retention.ms: "259200000"`); an update payload is a patch.
+- Rules read what an action sets from its payload (`h.rtype`, `h.prop`); an update is judged on the properties it sets.
+  An action without `payload.resourceType` is missing context (`resourceType:<actionId>`).
+- `MAX_PARTITIONS_PER_PLAN` reads `facts.usage.TOPIC_PARTITIONS` (`executionPeak - before`); that usage fact is
+  needed in every plan and its absence is missing context (`usage:TOPIC_PARTITIONS`).
+- Legacy exemptions compare the proposed value with `toleratedCondition` only; findings no longer carry
+  `details.confirmed`. `REMEDIATED` is proposed only when the update sets the exempted property.
+- The detection and decision documents are unchanged apart from `contractVersion: 4`.
+
 ## 3.0, exemption updates (2026-12-03)
 No schema change (`REMEDIATED` and `RETIRED` were already allowed transitions). The final result now proposes them:
 `REMEDIATED` for an exemption rule whose constraint an update no longer violates, `RETIRED` for the rules of a deleted

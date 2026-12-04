@@ -43,7 +43,7 @@ public record ApprovalCase(
   public static final String STAGE_MANIFEST = "MANIFEST";
   public static final String STAGE_PLAN = "ACTION_PLAN";
 
-  /** An approval requirement as the policies return it (contracts/opa/v3/decision.schema.json). */
+  /** An approval requirement as the policies return it (contracts/opa/v4/decision.schema.json). */
   @JsonIgnoreProperties(ignoreUnknown = true)
   public record Requirement(String requirementId, int requirementVersion, List<String> eligibleGroups, int quorum, boolean requesterMayApprove,
                             int expiresAfterSeconds, Map<String, Object> target, List<String> findingKeys, String message) {

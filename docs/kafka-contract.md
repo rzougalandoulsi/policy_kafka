@@ -97,12 +97,19 @@ binding key for RBAC), `incarnationId` (null for a create, and null when the bac
 `dependsOn` (action ids). `actionType` keeps the Processor vocabulary and now includes `TOPIC_UPDATE`, whose payload is
 a patch: only the changed properties.
 
+An action is a verb and a payload, nothing else. The payload is a map of strings that names the resource type
+(`resourceType`: `TOPIC`, `IDENTITY_POOL` or `RBAC`) and carries what the action sets: `name`, `partitions`,
+`config.<key>` for a topic; `principal`, `resource`, `role` for a binding. The field `PlannedAction.resourceType` is
+deprecated (default empty) and only read when a payload written before this change names no type. A plan with an
+action that names no resource type is refused (`PLAN_REJECTED`, reason `PLAN_CONTRACT_VIOLATION`, `REJECT_PLAN` with
+`INVALID_PLAN`). No confirmed state before an action and no resulting state after it is sent: policies judge an action
+on what its payload sets.
+
 `PlanFacts` is evidence, not a second plan:
-- `actionFacts[actionId] = {before, after}`, each a JSON object or null. `before` is null for a create and `after` is
-  null for a removal. For an update `after` is the effective state, unchanged properties included.
 - `usage[metric] = {scope, before, after, executionPeak}`. `before` is confirmed usage of the whole team in the scope,
   across its repositories. `executionPeak` is `before` plus every positive allocation of the plan; removals are not
-  credited until confirmed.
+  credited until confirmed. `TOPIC_PARTITIONS` is mandatory in every plan: the per-plan partition limit is
+  `executionPeak - before`, because an update says how many partitions a topic gets, not how many it had.
 - `ownership{teamId, repositoryId, ownerTeamId}`, `principals[]`, `unchangedResources` (only what full-state policies need).
 - `complete` and `missing[]`: when a needed fact could not be resolved the plan says so. A missing fact is never an
   empty state.

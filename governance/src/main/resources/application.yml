@@ -55,8 +55,8 @@ governance:
     bundle-token: ${OPA_BUNDLE_TOKEN:}
     revision-check-interval: 15s
     # Input contract OpaInputAssembler produces, and the core contract majors this build accepts in decisions.
-    contract-version: "3"
-    supported-contract-majors: 3
+    contract-version: "4"
+    supported-contract-majors: 4
     # local: ACTIVE bundle versions in the database, served to OPA by Governance (developer stacks, e2e test).
     # release: the mounted release manifest pins the set; OPA pulls from Artifactory (the openshift profile forces it).
     mode: ${GOVERNANCE_POLICY_MODE:local}

@@ -16,7 +16,7 @@ import java.util.Set;
 import java.util.TreeMap;
 
 /**
- * Builds the trusted OPA input (contract 3.0, see contracts/opa/v3/input.schema.json). Principal, team configuration,
+ * Builds the trusted OPA input (contract 4.0, see contracts/opa/v4/input.schema.json). Principal, team configuration,
  * quotas, facts, grants and policy parameters always come from Governance's own sources (JWT, database, the correlated
  * Orchestrator response); nothing privileged is ever copied from the client request body. The evaluation time is set
  * once per attempt so both passes and every time-based rule see the same instant.
@@ -26,7 +26,7 @@ import java.util.TreeMap;
  */
 public final class OpaInputAssembler {
 
-  public static final int CONTRACT_VERSION = 3;
+  public static final int CONTRACT_VERSION = 4;
   public static final String STAGE_MANIFEST = "MANIFEST";
   public static final String STAGE_PLAN = "ACTION_PLAN";
   public static final String PHASE_DETECT = "DETECT";
@@ -164,9 +164,9 @@ public final class OpaInputAssembler {
 
   /**
    * Facts for the evaluation: what the Orchestrator reported with the plan, unchanged. Ownership of the repository,
-   * owners of the resources the plan creates, the principals, the before and after of every action and the team's
-   * usage per metric (before, after and at the peak of the execution) are its facts; Governance adds none and keeps no
-   * copy of the resource state. While the manifest is admitted there is no plan and therefore none of these facts:
+   * owners of the resources the plan creates, the principals and the team's usage per metric (before, after and at
+   * the peak of the execution) are its facts; Governance adds none and keeps no copy of the resource state. An action
+   * comes with no state of its resource: what it sets is in its payload. While the manifest is admitted there is no plan and therefore none of these facts:
    * the rules that need them decide at the plan stage, where a limit without its usage fact is missing context.
    */
   @SuppressWarnings("unchecked")
@@ -198,14 +198,12 @@ public final class OpaInputAssembler {
     unknownOwner.put("ownerTeamId", null);
     if (planFacts == null) {
       out.put("ownership", unknownOwner);
-      out.put("actionFacts", Map.of());
       out.put("usage", Map.of());
       out.put("resourceOwners", Map.of());
       return out;
     }
     out.put("ownership", planFacts.get("ownership") instanceof Map<?, ?> ownership ? ownership : unknownOwner);
     out.put("principals", planFacts.get("principals") instanceof List<?> l ? l : List.of());
-    out.put("actionFacts", planFacts.get("actionFacts") instanceof Map<?, ?> m ? m : Map.of());
     out.put("unchangedResources", planFacts.get("unchangedResources") instanceof Map<?, ?> m ? m : Map.of());
     out.put("usage", planFacts.get("usage") instanceof Map<?, ?> m ? new TreeMap<>((Map<String, Object>) m) : Map.of());
     out.put("resourceOwners", planFacts.get("resourceOwners") instanceof Map<?, ?> m ? new TreeMap<>((Map<String, Object>) m) : Map.of());
@@ -219,7 +217,6 @@ public final class OpaInputAssembler {
     List<Map<String, Object>> actions = new ArrayList<>();
     for (ProposedPlan.PlannedActionView a : plan.actions()) {
       Map<String, Object> resource = new LinkedHashMap<>();
-      resource.put("type", a.resourceType());
       resource.put("key", a.effectiveResourceKey(environment));
       resource.put("name", a.resourceName());
       resource.put("incarnationId", a.incarnationId());
@@ -228,7 +225,12 @@ public final class OpaInputAssembler {
       action.put("operation", a.effectiveOperation());
       action.put("actionType", a.actionType());
       action.put("resource", resource);
-      action.put("payload", a.payload() == null ? Map.of() : a.payload());
+      // The payload names the resource type. A record stored before that carries it beside the payload; an action
+      // that names none is left without, which the contract and the policies report.
+      Map<String, Object> payload = new LinkedHashMap<>();
+      if (a.effectiveResourceType() != null) payload.put(ProposedPlan.PlannedActionView.RESOURCE_TYPE, a.effectiveResourceType());
+      if (a.payload() != null) a.payload().forEach(payload::putIfAbsent);
+      action.put("payload", payload);
       action.put("dependsOn", a.dependsOn() == null ? List.of() : a.dependsOn());
       actions.add(action);
     }

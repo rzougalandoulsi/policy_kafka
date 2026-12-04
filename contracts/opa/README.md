@@ -12,7 +12,7 @@ Rules of the road:
 - the Rego side declares the version in every bundle's `contract_version`; core refuses to be `ready` when majors differ.
 
 ## Contract 3.0 (published, not yet evaluated)
-`v3/input.schema.json`, `v3/detection.schema.json` and `v3/decision.schema.json` describe the two-document contract of
+`v4/input.schema.json`, `v4/detection.schema.json` and `v4/decision.schema.json` describe the two-document contract of
 the target architecture (`data.governance.core.evaluation.violations` and `.decision`). They are copies of
-`policies/contracts/v3/` (kept equal by `policies/scripts/check-contract-sync.sh`) and are packaged in the contracts jar
-under `opa/v3/`. Governance starts using them in Phase 4 of `.claude/plans/libre-service-target-alignment.plan.md`.
+`policies/contracts/v4/` (kept equal by `policies/scripts/check-contract-sync.sh`) and are packaged in the contracts jar
+under `opa/v4/`. Governance starts using them in Phase 4 of `.claude/plans/libre-service-target-alignment.plan.md`.
