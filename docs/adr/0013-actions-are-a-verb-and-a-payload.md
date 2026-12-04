@@ -32,5 +32,6 @@ contract and the OPA input were built on the assumption.
 - **Deployment.** Governance (input 4.0) and the contract 4.0 release of the bundles must reach an environment
   together: a 3.0 bundle reads facts this input no longer carries. Plans stored before the change are still evaluated
   (the type is taken from the old field, stored `actionFacts` are ignored).
-- Still assumed, to be confirmed with the backend owners: `actionId`, `resourceKey`, `incarnationId` and `dependsOn`
-  stay; `Action.type` on `teams.changes` keeps `TOPIC_CREATE` and its siblings.
+- Confirmed by the user on 2026-12-03: `actionId`, `resourceKey`, `incarnationId` and `dependsOn` stay on the action;
+  `Action.type` on `teams.changes` keeps `TOPIC_CREATE` and its siblings; an update payload is a patch; the payload key
+  is `resourceType` with the values `TOPIC`, `IDENTITY_POOL` and `RBAC`.
