@@ -25,8 +25,8 @@ every rule. The contract is written down as JSON Schemas in `contracts/` and car
 - `contract_version := "MAJOR.MINOR"` is declared by `core` and by every domain bundle. Core is `ready` only when every
   required bundle declares the same **major** as core (`tests/core_test.rego`); minors may differ. The two result
   documents carry the major as the integer `contractVersion`.
-- Governance emits `input.contractVersion` 3 and accepts the result majors listed in
-  `governance.opa.supported-contract-majors` (3). A result with another major is an `ERROR` (fail closed).
+- Governance emits `input.contractVersion` 4 and accepts the result majors listed in
+  `governance.opa.supported-contract-majors` (4). A result with another major is an `ERROR` (fail closed).
 - **Minor bump (additive)**: a new optional input field, a new quota metric, a new optional output field. Governance may
   start emitting the field before any bundle reads it; bundles read it with `object.get` and a default. Update the
   schema, the fixtures that should exercise the field and the changelog; bump the minor in every bundle in the same pull
@@ -75,7 +75,7 @@ whose payload names no resource type, is never read as "nothing to check": core 
 
 ```
 detection (violations)
-  contractVersion: 3, evaluationComplete, evaluatedPolicyGroups[], missingContext[], deferredChecks[] {policyId, reason}
+  contractVersion: 4, evaluationComplete, evaluatedPolicyGroups[], missingContext[], deferredChecks[] {policyId, reason}
   findings[] {findingKey, policyId, policySemanticsVersion, constraintKey, effect (DENY | REQUIRE_APPROVAL | WARN),
               grantKindsAccepted[], subjectKind, subjectKey, resourceType, resourceKey, incarnationId, propertyPath,
               operation, actionId, enforcement (enforce | shadow), messageCode, message, details{}}

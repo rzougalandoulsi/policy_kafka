@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Policy Bundles Explainer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: one reading column with a sticky section index on wide screens; code and diagrams may be wider than text. */
+:root {
+  --bg: #f5f6f8;
+  --surface: #ffffff;
+  --ink: #17212b;
+  --muted: #586675;
+  --rule: #d5dbe2;
+  --accent: #0b6a86;
+  --code-bg: #eef1f4;
+  --deny: #b3261e;
+  --approval: #96600a;
+  --allow: #1c7a45;
+  --font-display: "IBM Plex Sans Condensed", "Arial Narrow", Arial, sans-serif;
+  --font-body: "IBM Plex Sans", "Segoe UI", Helvetica, Arial, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #11171d;
+    --surface: #18212a;
+    --ink: #e1e7ed;
+    --muted: #97a5b3;
+    --rule: #2c3945;
+    --accent: #5fc1dd;
+    --code-bg: #1f2a34;
+    --deny: #f0857d;
+    --approval: #e6b25a;
+    --allow: #6fcf97;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #11171d;
+  --surface: #18212a;
+  --ink: #e1e7ed;
+  --muted: #97a5b3;
+  --rule: #2c3945;
+  --accent: #5fc1dd;
+  --code-bg: #1f2a34;
+  --deny: #f0857d;
+  --approval: #e6b25a;
+  --allow: #6fcf97;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 16px;
+  line-height: 1.6;
+}
+.page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 32px;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 40px 20px 80px;
+}
+@media (min-width: 960px) {
+  .page { grid-template-columns: 200px minmax(0, 1fr); gap: 56px; }
+  nav.index { position: sticky; top: 24px; align-self: start; }
+}
+nav.index ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: 14px;
+}
+@media (min-width: 960px) { nav.index ol { flex-direction: column; gap: 6px; } }
+nav.index a { color: var(--muted); text-decoration: none; }
+nav.index a:hover, nav.index a:focus-visible { color: var(--accent); }
+a { color: var(--accent); }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+main { min-width: 0; display: flex; flex-direction: column; gap: 48px; }
+header.top p { max-width: 65ch; color: var(--muted); margin: 8px 0 0; }
+h1, h2, h3 { font-family: var(--font-display); font-weight: 600; text-wrap: balance; line-height: 1.2; margin: 0; }
+h1 { font-size: 34px; }
+h2 { font-size: 24px; padding-top: 16px; border-top: 1px solid var(--rule); }
+h3 { font-size: 18px; }
+section { display: flex; flex-direction: column; gap: 16px; }
+section > p, section > ul, section > ol { max-width: 68ch; margin: 0; }
+section li { margin-bottom: 4px; }
+code, pre { font-family: var(--font-mono); font-size: 13.5px; }
+code { background: var(--code-bg); padding: 1px 5px; border-radius: 3px; }
+pre {
+  margin: 0;
+  background: var(--code-bg);
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  padding: 14px 16px;
+  overflow-x: auto;
+  line-height: 1.5;
+}
+pre code { background: none; padding: 0; }
+.cm { color: var(--muted); }
+.hl { color: var(--accent); font-weight: 500; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 14.5px; background: var(--surface); }
+th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th { font-weight: 600; color: var(--muted); font-size: 13px; }
+tr.group td { font-family: var(--font-mono); font-size: 13px; color: var(--accent); background: var(--code-bg); }
+td.policy { font-family: var(--font-mono); font-size: 13px; white-space: nowrap; }
+.pill {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  white-space: nowrap;
+}
+.pill.deny { color: var(--deny); }
+.pill.approval { color: var(--approval); }
+.pill.allow { color: var(--allow); }
+.ladder { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; max-width: 68ch; }
+.ladder li {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  padding: 10px 14px;
+  margin: 0;
+}
+.ladder .n { font-family: var(--font-mono); color: var(--muted); }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.two > div { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.construct { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; }
+.construct p { margin: 0; max-width: 68ch; }
+figure { margin: 0; }
+figure svg { display: block; max-width: 100%; height: auto; color: var(--ink); }
+figcaption { color: var(--muted); font-size: 14px; margin-top: 8px; max-width: 68ch; }
+.note { border-left: 3px solid var(--accent); padding: 4px 0 4px 14px; color: var(--muted); max-width: 68ch; }
+footer { color: var(--muted); font-size: 13.5px; border-top: 1px solid var(--rule); padding-top: 16px; }
+</style>
+</head>
+<body>
+<div class="page">
+
+<nav class="index" aria-label="Sections">
+  <ol>
+    <li><a href="#folder">1. The folder</a></li>
+    <li><a href="#endpoints">2. The two endpoints</a></li>
+    <li><a href="#trees">3. What each one evaluates</a></li>
+    <li><a href="#outcome">4. The outcome</a></li>
+    <li><a href="#bundle">5. Inside a bundle</a></li>
+    <li><a href="#policies">6. The 21 policies</a></li>
+    <li><a href="#rego">7. Reading Rego</a></li>
+    <li><a href="#grants">8. Grants and approvals</a></li>
+    <li><a href="#live">9. Try it live</a></li>
+  </ol>
+</nav>
+
+<main>
+
+<header class="top">
+  <h1>Policy bundles: how the Rego is organised and what OPA answers</h1>
+  <p>A guide to the <code>policies/</code> folder of policy_kafka for someone who has never opened it. Contract 4.0. Every reference is a file under <code>policies/</code> and the name of a rule in it.</p>
+</header>
+
+<section id="folder">
+  <h2>1. The folder</h2>
+  <p><code>policies/</code> is laid out as its own repository. It holds six OPA bundles, the JSON contract they share with the Governance service, the tests that pin their behaviour, and the tooling that builds, signs and publishes them. The decision logic is about 1,100 lines of Rego.</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Path</th><th>What it holds</th></tr></thead>
+    <tbody>
+      <tr><td><code>bundles/core/</code></td><td>The entry point. Composes the five domain bundles, resolves exceptions and approvals, computes the outcome.</td></tr>
+      <tr><td><code>bundles/manifests/</code> <code>naming/</code> <code>quotas/</code> <code>resources/</code> <code>changes/</code></td><td>The rules, one domain per bundle. Each bundle is versioned and published on its own.</td></tr>
+      <tr><td><code>bundles/*/lib.rego</code></td><td>Shared helpers. The same file is copied into every bundle because a bundle must compile alone.</td></tr>
+      <tr><td><code>contracts/v4/</code></td><td>JSON Schemas for the input and the two result documents, with examples.</td></tr>
+      <tr><td><code>tests/</code></td><td>Rego unit tests, and fixtures: <code>fixtures/inputs/*.json</code> with the decision each must produce in <code>fixtures/expected/</code>.</td></tr>
+      <tr><td><code>scripts/</code> <code>.github/workflows/</code></td><td>Validate, build, sign, publish, promote, verify, roll back.</td></tr>
+      <tr><td><code>docs/</code></td><td><code>contract.md</code> (the JSON in and out) and <code>bundle-authoring.md</code> (how to add a rule).</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="endpoints">
+  <h2>2. The two endpoints</h2>
+  <p>An OPA Data API URL is a package path followed by a rule name. Both endpoints are rules of the package <code>governance.core.evaluation</code>, in the single file <code>bundles/core/evaluation.rego</code>.</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Call</th><th>Rule</th><th>Question it answers</th></tr></thead>
+    <tbody>
+      <tr><td><code>POST /v1/data/governance/core/evaluation/violations</code></td><td><code>violations</code> (line 102)</td><td>What is wrong with this request, and what needs approval?</td></tr>
+      <tr><td><code>POST /v1/data/governance/core/evaluation/decision</code></td><td><code>decision</code> (line 162)</td><td>Given the exceptions and approvals on record, what is the verdict?</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <figure>
+    <svg viewBox="0 0 760 340" role="img" aria-label="Governance calls OPA twice: first for the findings, then, after adding grants from its own database, for the decision.">
+      <defs>
+        <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+        </marker>
+      </defs>
+      <g font-family="IBM Plex Sans, Arial, sans-serif" font-size="13" fill="currentColor">
+        <rect x="60" y="14" width="180" height="36" rx="4" fill="none" stroke="currentColor"/>
+        <text x="150" y="37" text-anchor="middle" font-weight="600">Governance</text>
+        <rect x="520" y="14" width="180" height="36" rx="4" fill="none" stroke="currentColor"/>
+        <text x="610" y="37" text-anchor="middle" font-weight="600">OPA (six bundles)</text>
+        <line x1="150" y1="50" x2="150" y2="326" stroke="currentColor" stroke-dasharray="3 4" opacity="0.5"/>
+        <line x1="610" y1="50" x2="610" y2="326" stroke="currentColor" stroke-dasharray="3 4" opacity="0.5"/>
+
+        <text x="380" y="84" text-anchor="middle">1. POST /violations with the base input</text>
+        <line x1="150" y1="92" x2="606" y2="92" stroke="currentColor" marker-end="url(#arr)"/>
+        <text x="380" y="124" text-anchor="middle">findings, approval requirements, missing context</text>
+        <line x1="610" y1="132" x2="154" y2="132" stroke="currentColor" stroke-dasharray="6 4" marker-end="url(#arr)"/>
+
+        <rect x="30" y="156" width="330" height="62" rx="4" fill="none" stroke="#0b8fb3" stroke-width="1.5"/>
+        <text x="44" y="179">Selects from its own database, for those findings:</text>
+        <text x="44" y="199">exceptions, legacy exemptions, approval evidence</text>
+
+        <text x="380" y="252" text-anchor="middle">2. POST /decision with the same input plus those grants</text>
+        <line x1="150" y1="260" x2="606" y2="260" stroke="currentColor" marker-end="url(#arr)"/>
+        <text x="380" y="292" text-anchor="middle">outcome, blocking, exempted, outstanding approvals</text>
+        <line x1="610" y1="300" x2="154" y2="300" stroke="currentColor" stroke-dasharray="6 4" marker-end="url(#arr)"/>
+      </g>
+    </svg>
+    <figcaption>The second call does not send the findings back. It carries the same base input, so OPA runs every rule again and then decides which of the supplied grants apply. Governance only selects candidates; Rego decides.</figcaption>
+  </figure>
+  <p>Both calls run at one of two stages, named in <code>input.evaluation.stage</code>: <code>MANIFEST</code> when a request is admitted (no plan exists yet) and <code>ACTION_PLAN</code> once the Orchestrator has proposed the actions to execute.</p>
+</section>
+
+<section id="trees">
+  <h2>3. What each one evaluates</h2>
+  <div class="two">
+    <div>
+      <h3>/violations: detection</h3>
+<pre><code><span class="hl">violations</span>
+├─ findings
+│   ├─ authz.violations            <span class="cm">core/authz.rego</span>
+│   └─ data.governance[ns].violations
+│        <span class="cm">for ns in manifests, naming,</span>
+│        <span class="cm">quotas, resources, changes</span>
+├─ approvalRequirements
+│   └─ data.governance[ns].approval_requirements
+├─ missingContext
+│   <span class="cm">missing bundle, parameter, plan,</span>
+│   <span class="cm">fact or usage figure</span>
+├─ deferredChecks
+│   <span class="cm">policies that need the plan,</span>
+│   <span class="cm">when the stage is MANIFEST</span>
+└─ evaluationComplete
+    <span class="cm">true when missingContext is empty</span></code></pre>
+    </div>
+    <div>
+      <h3>/decision: final</h3>
+<pre><code><span class="hl">decision</span>
+├─ <span class="cm">(all of the above, evaluated again)</span>
+├─ denials
+│   <span class="cm">enforced findings with effect DENY</span>
+├─ exemptedFindings
+│   └─ exceptions.grant(f)         <span class="cm">core/exceptions.rego</span>
+├─ blockingFindings
+│   <span class="cm">denials no grant lifted</span>
+├─ approvalRequirements
+│   └─ not approvals.satisfied_by(r) <span class="cm">core/approvals.rego</span>
+├─ satisfiedRequirements
+├─ warnings, shadowFindings
+├─ proposedExemptionUpdates
+└─ <span class="hl">outcome</span></code></pre>
+    </div>
+  </div>
+  <p><code>core</code> never imports the domain bundles. It reaches them through <code>data.governance[ns].&lt;name&gt;</code> (rules <code>bundle_findings</code>, <code>bundle_requirements</code>, <code>bundle_deferred</code>, <code>bundle_missing</code> at the top of <code>evaluation.rego</code>). A bundle that is absent or on another contract major therefore shows up as missing context, not as a compile error. <code>core/core.rego</code> holds the list of required bundles and the <code>ready</code> flag.</p>
+</section>
+
+<section id="outcome">
+  <h2>4. The outcome</h2>
+  <p>Four definitions of <code>outcome</code> in <code>evaluation.rego</code> (lines 143 to 160), checked in this order of precedence:</p>
+  <ol class="ladder">
+    <li><span class="n">1</span><span>The evaluation is incomplete: something the rules need is missing.</span><span class="pill deny">DENY</span></li>
+    <li><span class="n">2</span><span>At least one blocking finding remains.</span><span class="pill deny">DENY</span></li>
+    <li><span class="n">3</span><span>No blocking finding, but an approval requirement is not satisfied.</span><span class="pill approval">REQUIRE_APPROVAL</span></li>
+    <li><span class="n">4</span><span>Nothing blocking and nothing outstanding.</span><span class="pill allow">ALLOW</span></li>
+  </ol>
+  <p>Missing information is never read as "nothing to check". A policy set to <code>shadow</code> in <code>input.configuration.enforcement</code> still produces its finding, but the finding goes to <code>shadowFindings</code> and blocks nothing.</p>
+</section>
+
+<section id="bundle">
+  <h2>5. Inside a bundle</h2>
+  <p>Every domain bundle defines the same five names in its root package. That is the whole interface between a bundle and <code>core</code>.</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Name</th><th>Type</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><td><code>violations</code></td><td>set of findings</td><td>Everything the bundle objects to, whatever the effect.</td></tr>
+      <tr><td><code>approval_requirements</code></td><td>set</td><td>Who must approve, how many, for how long. Only <code>changes</code> produces any.</td></tr>
+      <tr><td><code>deferred_checks</code></td><td>set</td><td>Policies that cannot run until the plan exists.</td></tr>
+      <tr><td><code>missing_context</code></td><td>set of strings</td><td>Parameters the bundle needs and did not receive.</td></tr>
+      <tr><td><code>catalog</code></td><td>array</td><td>One descriptive entry per policy: stages, accepted grant kinds, description. Served to the admin console.</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p>Every rule has the same shape. This one is <code>TOPIC_NAME_PATTERN</code> in <code>bundles/naming/naming.rego</code>:</p>
+<pre><code>violations contains h.finding(spec(s, "TOPIC_NAME_PATTERN", "TOPIC_PATTERN", msg)) if {
+	some s in named                                          <span class="cm"># for each named topic s</span>
+	not regex.match(h.config.naming.topicPattern, s.name)    <span class="cm"># whose name does not match the pattern</span>
+	msg := sprintf("topic '%s' does not match pattern %s", [s.name, h.config.naming.topicPattern])
+}</code></pre>
+  <p>In words: for each topic whose name does not match the configured pattern, add a finding to the set <code>violations</code>. Rules read only <code>input</code>; they never call the network.</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Part of the input</th><th>What it is</th><th>Source</th></tr></thead>
+    <tbody>
+      <tr><td><code>input.manifest</code></td><td>What the team declared: topics, RBAC bindings, identity pools.</td><td>The team's repository</td></tr>
+      <tr><td><code>input.plan.actions</code></td><td>What will execute: a verb (<code>CREATE</code>, <code>UPDATE</code>, <code>DELETE</code>), a resource, a payload. Null at <code>MANIFEST</code>.</td><td>Orchestrator</td></tr>
+      <tr><td><code>input.configuration</code></td><td>Policy parameters, quotas, authorised prefixes, enforcement modes.</td><td>Governance</td></tr>
+      <tr><td><code>input.facts</code></td><td>Usage before and after, resource ownership.</td><td>Orchestrator</td></tr>
+      <tr><td><code>input.exceptions</code> <code>resourceExemptions</code> <code>approvalEvidence</code></td><td>Candidate grants and approval records.</td><td>Governance database</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="policies">
+  <h2>6. The 21 policies</h2>
+  <p>M is the <code>MANIFEST</code> stage, P is <code>ACTION_PLAN</code>. The last column says what can lift the finding. The generated <code>docs/policy-inventory.html</code> has the full catalogue.</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Policy</th><th>Stage</th><th>Lifted by</th></tr></thead>
+    <tbody>
+      <tr class="group"><td colspan="3">core/authz.rego</td></tr>
+      <tr><td class="policy">RBAC_ADMIN_ROLE_FORBIDDEN</td><td>M, P</td><td>Nothing</td></tr>
+      <tr><td class="policy">TEAM_NOT_ACTIVE</td><td>M, P</td><td>Nothing</td></tr>
+      <tr class="group"><td colspan="3">naming/naming.rego</td></tr>
+      <tr><td class="policy">TOPIC_NAME_PATTERN</td><td>M, P</td><td>Exception, or legacy exemption</td></tr>
+      <tr><td class="policy">AUTHORIZED_PREFIX_REQUIRED</td><td>M, P</td><td>Exception, or legacy exemption</td></tr>
+      <tr><td class="policy">ENV_NAME_RESTRICTION</td><td>M, P</td><td>Exception, or legacy exemption</td></tr>
+      <tr class="group"><td colspan="3">quotas/quotas.rego</td></tr>
+      <tr><td class="policy">TEAM_QUOTA_EXCEEDED</td><td>M, P</td><td>Exception</td></tr>
+      <tr><td class="policy">MAX_PARTITIONS_PER_PLAN</td><td>P</td><td>Exception</td></tr>
+      <tr class="group"><td colspan="3">resources/rbac.rego</td></tr>
+      <tr><td class="policy">RBAC_ROLE_ALLOWED</td><td>M</td><td>Exception</td></tr>
+      <tr><td class="policy">RBAC_ENV_RESTRICTED</td><td>M</td><td>Exception</td></tr>
+      <tr><td class="policy">RBAC_TEAM_ROLE_ALLOWED</td><td>M</td><td>Exception</td></tr>
+      <tr class="group"><td colspan="3">resources/limits.rego</td></tr>
+      <tr><td class="policy">MAX_TOPICS_PER_MANIFEST</td><td>M</td><td>Exception</td></tr>
+      <tr><td class="policy">MAX_PARTITIONS_PER_TOPIC</td><td>M, P</td><td>Exception, or legacy exemption</td></tr>
+      <tr><td class="policy">TOPIC_RETENTION_LIMIT</td><td>M, P</td><td>Exception, or legacy exemption</td></tr>
+      <tr class="group"><td colspan="3">manifests/manifests.rego</td></tr>
+      <tr><td class="policy">RESOURCE_OWNED_BY_OTHER_REPOSITORY</td><td>M, P</td><td>Exception</td></tr>
+      <tr><td class="policy">REPOSITORY_OWNED_BY_OTHER_TEAM</td><td>M, P</td><td>Exception</td></tr>
+      <tr class="group"><td colspan="3">changes/destructive.rego</td></tr>
+      <tr><td class="policy">TOPIC_DELETE_RESTRICTED</td><td>P</td><td>Exception</td></tr>
+      <tr><td class="policy">RBAC_REVOKE_RESTRICTED</td><td>P</td><td>Exception</td></tr>
+      <tr><td class="policy">IDENTITY_POOL_DELETE_RESTRICTED</td><td>P</td><td>Exception</td></tr>
+      <tr class="group"><td colspan="3">changes/approval.rego</td></tr>
+      <tr><td class="policy">PROD_TOPIC_DELETE_REQUIRES_APPROVAL</td><td>P</td><td>Approval</td></tr>
+      <tr><td class="policy">HIGH_IMPACT_CHANGE_REQUIRES_APPROVAL</td><td>P</td><td>Approval</td></tr>
+      <tr><td class="policy">SENSITIVE_PERMISSION_REQUIRES_APPROVAL</td><td>M</td><td>Approval</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p><code>resources/resources.rego</code> and <code>changes/changes.rego</code> are the root files of their bundles: they union the findings of their two sub-packages and expose the five names. <code>changes.rego</code> also turns each enforced approval finding into one approval requirement per policy.</p>
+</section>
+
+<section id="rego">
+  <h2>7. Reading Rego in five minutes</h2>
+  <p>A Rego file is a list of definitions, not statements that run in order. Three ideas cover most of it:</p>
+  <ul>
+    <li>A rule is a named value. <code>:=</code> defines; it does not assign.</li>
+    <li>The lines inside <code>{ }</code> are joined by AND.</li>
+    <li>When a condition fails the rule is <em>undefined</em>: neither false nor null. Anything that uses an undefined value is undefined too.</li>
+  </ul>
+  <p>The eight constructs below are all taken from <code>lib.rego</code>. Other files import it as <code>h</code>.</p>
+
+  <div class="construct">
+    <h3>Constant read from the input</h3>
+<pre><code>stage := input.evaluation.stage
+config := input.configuration.parameters</code></pre>
+    <p><code>input</code> is the JSON body Governance posts. These are shortcuts, used elsewhere as <code>h.stage</code> and <code>h.config</code>.</p>
+  </div>
+
+  <div class="construct">
+    <h3>Boolean rule</h3>
+<pre><code>stage_manifest if stage == "MANIFEST"</code></pre>
+    <p>True when the condition holds, undefined otherwise. A line <code>h.stage_manifest</code> in a rule body means "only at the manifest stage".</p>
+  </div>
+
+  <div class="construct">
+    <h3>The same name defined twice means OR</h3>
+<pre><code>scope_applies(key) if key in {"GLOBAL", "EACH_ENVIRONMENT"}
+scope_applies(key) if key == sprintf("ENV:%s", [env])</code></pre>
+    <p>A rule body has no "or". To say "this or that", the rule is written twice. <code>{...}</code> is a set and <code>in</code> tests membership.</p>
+  </div>
+
+  <div class="construct">
+    <h3>Function, and <code>some</code> as "there exists"</h3>
+<pre><code>has_authorized_prefix(rtype, name) if {
+	some p in team_prefixes(rtype)
+	startswith(lower(name), p)
+}</code></pre>
+    <p>True if some authorised prefix <code>p</code> is a prefix of the name. Rego has no loops: <code>some</code> is the iteration.</p>
+  </div>
+
+  <div class="construct">
+    <h3>Comprehension</h3>
+<pre><code>team_prefixes(rtype) := [lower(p.prefix) |
+	some p in input.configuration.authorizedPrefixes
+	p.resourceType == rtype
+	p.prefix != ""
+	scope_applies(p.scopeKey)
+]</code></pre>
+    <p>Read it as <code>[ what to collect | for each, where ]</code>. It is a filter and a map in one. Square brackets build an array, curly braces a set.</p>
+  </div>
+
+  <div class="construct">
+    <h3><code>else</code> for a fallback</h3>
+<pre><code>limit(name) := value if {
+	value := config.limits.environmentOverrides[env][name]
+} else := value if {
+	value := config.limits[name]
+}</code></pre>
+    <p>Use the per-environment override; if that path does not exist, fall back to the global limit.</p>
+  </div>
+
+  <div class="construct">
+    <h3><code>contains</code>: a set built one element at a time</h3>
+<pre><code>bindings contains b if {
+	some b in input.manifest.rbac
+}
+
+bindings contains b if {
+	some p in input.manifest.identityPools
+	some b in p.rbac
+}</code></pre>
+    <p><code>bindings</code> is a set. Each block adds every <code>b</code> that satisfies it. Every policy in the project is written this way: <code>violations contains &lt;finding&gt; if { conditions }</code>.</p>
+  </div>
+
+  <div class="construct">
+    <h3>Function with several clauses</h3>
+<pre><code>part(x) := "-" if x == null
+part(x) := x if x != null</code></pre>
+    <p>An if/else written as two definitions whose conditions exclude each other.</p>
+  </div>
+
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Built-in</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><td><code>object.get(obj, key, default)</code></td><td>Read a key with a default instead of undefined. The key may be a path such as <code>["enforcement", policy_id]</code>.</td></tr>
+      <tr><td><code>object.union(a, b)</code></td><td>Merge two objects; <code>b</code> wins on conflict.</td></tr>
+      <tr><td><code>sprintf("%s/%s", [a, b])</code></td><td>Format a string; the arguments go in an array.</td></tr>
+      <tr><td><code>concat(":", [...])</code></td><td>Join strings.</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <p>The centre of <code>lib.rego</code> is <code>finding(s)</code>: it takes a small object describing a problem and returns the standard finding, with its <code>findingKey</code>, its enforcement mode and null for absent fields. <code>declared(rtype, name)</code> builds the subject for a resource in the manifest; <code>acted(a)</code> builds it for an action of the plan.</p>
+  <p class="note"><code>not</code> means "false or undefined". If a parameter were missing, <code>not regex.match(...)</code> would succeed and flag every topic. This is why each bundle declares <code>missing_context := h.missing_parameters([...])</code>: a missing parameter is reported as an incomplete evaluation.</p>
+</section>
+
+<section id="grants">
+  <h2>8. Grants and approvals</h2>
+  <p>A denial can be lifted by a grant, but only by a kind the finding accepts (<code>grantKindsAccepted</code>). An approval requirement is never lifted by a grant; it is satisfied by evidence.</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Mechanism</th><th>What it is</th><th>Applies when</th><th>Rule</th></tr></thead>
+    <tbody>
+      <tr><td>Ordinary exception<br><code>PRINCIPAL_EXCEPTION</code></td><td>Explicit permission for a team or a person to deviate from one policy.</td><td>Same policy and constraint, subject matches, inside its validity dates and its scope (environment, repository, resource, stage, operation).</td><td><code>exception_applies</code> in <code>core/exceptions.rego</code></td></tr>
+      <tr><td>Legacy exemption<br><code>RESOURCE_LEGACY</code></td><td>A condition already accepted on one existing resource. It may be kept or improved, never made worse.</td><td>Plan stage only, never a <code>CREATE</code>, same resource lifetime (<code>incarnationId</code>), and the proposed value stays within what is tolerated.</td><td><code>legacy_applies</code> and <code>preserved</code></td></tr>
+      <tr><td>Approval evidence</td><td>The record of a completed approval case.</td><td>Same requirement and version, same manifest and plan digest, not expired, a quorum of distinct eligible approvers, the requester excluded unless allowed.</td><td><code>satisfies</code> in <code>core/approvals.rego</code></td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p>When both kinds of grant apply to a finding, the legacy exemption is chosen first, then the exception with the lowest id (rule <code>grant</code>). A finding that accepts no grant kind, such as <code>RBAC_ADMIN_ROLE_FORBIDDEN</code>, is a hard denial.</p>
+</section>
+
+<section id="live">
+  <h2>9. Try it live</h2>
+  <p>From <code>policies/</code>, with the pinned OPA (the script uses the local binary or the Docker image):</p>
+<pre><code>B=(); for b in core manifests naming quotas resources changes; do B+=(-b bundles/$b); done
+
+scripts/opa.sh eval $B --format pretty \
+  -i tests/fixtures/inputs/request-unauthorized-prefix.json \
+  'data.governance.core.evaluation.decision'</code></pre>
+  <p>Replace <code>decision</code> with <code>violations</code> to see the detection document. Fixtures that show one idea each:</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Fixture</th><th>Outcome</th><th>Shows</th></tr></thead>
+    <tbody>
+      <tr><td><code>request-allow</code></td><td><span class="pill allow">ALLOW</span></td><td>A clean request.</td></tr>
+      <tr><td><code>request-unauthorized-prefix</code></td><td><span class="pill deny">DENY</span></td><td>One blocking finding, <code>AUTHORIZED_PREFIX_REQUIRED</code>.</td></tr>
+      <tr><td><code>request-unauthorized-prefix-exempted</code></td><td><span class="pill allow">ALLOW</span></td><td>The same finding, moved to <code>exemptedFindings</code> by an ordinary exception.</td></tr>
+      <tr><td><code>request-shadow-prefix</code></td><td><span class="pill allow">ALLOW</span></td><td>The same finding in shadow mode: recorded, not blocking.</td></tr>
+      <tr><td><code>request-admin-role-hard-deny</code></td><td><span class="pill deny">DENY</span></td><td>A hard denial no grant can lift.</td></tr>
+      <tr><td><code>plan-legacy-topic-update-exempted</code></td><td><span class="pill allow">ALLOW</span></td><td>A legacy exemption on an existing topic.</td></tr>
+      <tr><td><code>plan-prod-topic-deletion-requires-approval</code></td><td><span class="pill approval">REQUIRE_APPROVAL</span></td><td>An approval requirement bound to the plan digest.</td></tr>
+      <tr><td><code>plan-incomplete-facts</code></td><td><span class="pill deny">DENY</span></td><td>Missing facts: <code>evaluationComplete</code> is false and nothing is blocking.</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p>Run all of them against their expected decisions with <code>scripts/eval-fixtures.sh</code>, and the unit tests with <code>./test.sh</code>.</p>
+</section>
+
+<footer>Sources: <code>policies/bundles/</code>, <code>policies/docs/contract.md</code>, <code>policies/tests/fixtures/</code>. Line numbers refer to <code>bundles/core/evaluation.rego</code> at contract 4.0.</footer>
+
+</main>
+</div>
+</body>
+</html>
