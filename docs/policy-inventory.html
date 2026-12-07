@@ -131,7 +131,7 @@
 <script id="inventory" type="application/json">{
  "bundles": [
   {
-   "contractVersion": "3.0",
+   "contractVersion": "4.0",
    "files": [
     "approvals.rego",
     "authz.rego",
@@ -160,13 +160,13 @@
    "roots": [
     "governance/core"
    ],
-   "testCount": 19,
+   "testCount": 20,
    "testFiles": [
     "tests/core_test.rego"
    ]
   },
   {
-   "contractVersion": "3.0",
+   "contractVersion": "4.0",
    "files": [
     "lib.rego",
     "manifests.rego"
@@ -191,7 +191,7 @@
    "testFiles": []
   },
   {
-   "contractVersion": "3.0",
+   "contractVersion": "4.0",
    "files": [
     "lib.rego",
     "naming.rego"
@@ -217,7 +217,7 @@
    "testFiles": []
   },
   {
-   "contractVersion": "3.0",
+   "contractVersion": "4.0",
    "files": [
     "lib.rego",
     "quotas.rego"
@@ -243,7 +243,7 @@
    "testFiles": []
   },
   {
-   "contractVersion": "3.0",
+   "contractVersion": "4.0",
    "files": [
     "lib.rego",
     "limits.rego",
@@ -276,7 +276,7 @@
    "testFiles": []
   },
   {
-   "contractVersion": "3.0",
+   "contractVersion": "4.0",
    "files": [
     "approval.rego",
     "changes.rego",
@@ -417,7 +417,6 @@
    "policyId": "RBAC_ADMIN_ROLE_FORBIDDEN",
    "reads": [
     "configuration.parameters.rbac.forbiddenRoles",
-    "facts.actionFacts[].after",
     "manifest.rbac, manifest.identityPools[].rbac",
     "plan.actions[]"
    ],
@@ -597,15 +596,13 @@
     {
      "file": "bundles/naming/naming.rego",
      "kind": "violation",
-     "line": 38
+     "line": 36
     }
    ],
    "policyId": "AUTHORIZED_PREFIX_REQUIRED",
    "reads": [
     "configuration.authorizedPrefixes",
     "configuration.parameters.naming.requireTeamPrefix",
-    "facts.actionFacts[].after",
-    "facts.actionFacts[].before",
     "manifest.topics",
     "plan.actions[]"
    ],
@@ -665,7 +662,7 @@
     },
     {
      "file": "tests/naming_test.rego",
-     "test": "test_plan_checks_effective_name_of_created_and_updated_topics"
+     "test": "test_plan_checks_the_name_of_created_and_updated_topics"
     },
     {
      "file": "tests/naming_test.rego",
@@ -699,14 +696,12 @@
     {
      "file": "bundles/naming/naming.rego",
      "kind": "violation",
-     "line": 46
+     "line": 44
     }
    ],
    "policyId": "ENV_NAME_RESTRICTION",
    "reads": [
     "configuration.parameters.naming.environmentRestrictions",
-    "facts.actionFacts[].after",
-    "facts.actionFacts[].before",
     "manifest.topics",
     "plan.actions[]",
     "request.environmentId"
@@ -745,14 +740,12 @@
     {
      "file": "bundles/naming/naming.rego",
      "kind": "violation",
-     "line": 31
+     "line": 29
     }
    ],
    "policyId": "TOPIC_NAME_PATTERN",
    "reads": [
     "configuration.parameters.naming.topicPattern",
-    "facts.actionFacts[].after",
-    "facts.actionFacts[].before",
     "manifest.topics",
     "plan.actions[]"
    ],
@@ -799,14 +792,13 @@
     {
      "file": "bundles/quotas/quotas.rego",
      "kind": "violation",
-     "line": 45
+     "line": 30
     }
    ],
    "policyId": "MAX_PARTITIONS_PER_PLAN",
    "reads": [
     "configuration.parameters.limits.maxPartitionsPerPlan (environmentOverrides apply)",
-    "facts.actionFacts[].after",
-    "plan.actions[]",
+    "facts.usage",
     "plan.id"
    ],
    "resourceType": "PLAN",
@@ -825,6 +817,10 @@
     {
      "file": "tests/quotas_test.rego",
      "test": "test_partitions_added_by_one_plan"
+    },
+    {
+     "file": "tests/quotas_test.rego",
+     "test": "test_removals_do_not_offset_the_partitions_a_plan_adds"
     },
     {
      "file": "tests/quotas_test.rego",
@@ -901,14 +897,12 @@
     {
      "file": "bundles/resources/limits.rego",
      "kind": "violation",
-     "line": 64
+     "line": 59
     }
    ],
    "policyId": "MAX_PARTITIONS_PER_TOPIC",
    "reads": [
     "configuration.parameters.limits.maxPartitionsPerTopic (environmentOverrides apply)",
-    "facts.actionFacts[].after",
-    "facts.actionFacts[].before",
     "manifest.topics",
     "plan.actions[]"
    ],
@@ -929,6 +923,10 @@
     {
      "file": "tests/resources_test.rego",
      "test": "test_partitions_limit_with_environment_override"
+    },
+    {
+     "file": "tests/resources_test.rego",
+     "test": "test_update_of_another_property_raises_no_retention_finding"
     }
    ]
   },
@@ -949,14 +947,12 @@
     {
      "file": "bundles/resources/limits.rego",
      "kind": "violation",
-     "line": 48
+     "line": 43
     }
    ],
    "policyId": "MAX_TOPICS_PER_MANIFEST",
    "reads": [
     "configuration.parameters.limits.maxTopicsPerManifest (environmentOverrides apply)",
-    "facts.actionFacts[].after",
-    "facts.actionFacts[].before",
     "manifest.topics",
     "plan.actions[]"
    ],
@@ -1125,14 +1121,12 @@
     {
      "file": "bundles/resources/limits.rego",
      "kind": "violation",
-     "line": 80
+     "line": 75
     }
    ],
    "policyId": "TOPIC_RETENTION_LIMIT",
    "reads": [
     "configuration.parameters.limits.maxRetentionMs (environmentOverrides apply)",
-    "facts.actionFacts[].after",
-    "facts.actionFacts[].before",
     "manifest.topics",
     "plan.actions[]"
    ],
@@ -1164,7 +1158,7 @@
     },
     {
      "file": "tests/resources_test.rego",
-     "test": "test_update_is_checked_on_effective_state"
+     "test": "test_update_is_checked_on_the_properties_it_sets"
     }
    ]
   },
@@ -1189,7 +1183,6 @@
    "policyId": "HIGH_IMPACT_CHANGE_REQUIRES_APPROVAL",
    "reads": [
     "configuration.parameters.approvals.highImpactPartitionThreshold",
-    "facts.actionFacts[].after",
     "plan.actions[]",
     "plan.id"
    ],
@@ -1533,7 +1526,7 @@
   "fixtures": 10,
   "hardDenies": 2,
   "policies": 21,
-  "tests": 91,
+  "tests": 96,
   "withoutLocation": []
  },
  "testFiles": [
@@ -1572,7 +1565,8 @@
     "test_admin_role_in_plan_action",
     "test_inactive_team_is_denied",
     "test_incomplete_facts_fail_closed",
-    "test_missing_action_facts_fail_closed",
+    "test_action_without_resource_type_fails_closed",
+    "test_actions_need_no_state_facts",
     "test_unknown_operation_fails_closed",
     "test_plan_stage_without_plan_fails_closed",
     "test_empty_plan_is_allowed_when_complete",
@@ -1606,6 +1600,7 @@
     "test_a_plan_that_makes_the_resource_compliant_proposes_remediation",
     "test_deleting_the_resource_proposes_retiring_its_exemption_rules",
     "test_drift_does_not_enlarge_the_exemption",
+    "test_update_of_another_property_leaves_the_exemption_alone",
     "test_unlimited_retention_is_never_an_improvement",
     "test_a_compliant_value_raises_no_finding",
     "test_exempted_name_is_deferred_at_admission",
@@ -1639,7 +1634,7 @@
     "test_no_prefix_configured_denies",
     "test_prefix_not_required_when_switched_off",
     "test_environment_restriction",
-    "test_plan_checks_effective_name_of_created_and_updated_topics",
+    "test_plan_checks_the_name_of_created_and_updated_topics",
     "test_created_topic_accepts_no_legacy_grant",
     "test_shadow_policy_is_reported_and_never_blocks",
     "test_missing_naming_parameter_fails_closed"
@@ -1655,8 +1650,10 @@
     "test_execution_peak_decides",
     "test_quota_is_checked_at_admission_when_usage_is_known",
     "test_limit_without_usage_is_missing_context_at_plan_stage",
+    "test_plan_limit_without_usage_is_missing_context",
     "test_partitions_added_by_one_plan",
-    "test_update_without_more_partitions_adds_nothing"
+    "test_update_without_more_partitions_adds_nothing",
+    "test_removals_do_not_offset_the_partitions_a_plan_adds"
    ]
   },
   {
@@ -1668,7 +1665,8 @@
     "test_partitions_limit_with_environment_override",
     "test_retention_from_field_or_config",
     "test_unlimited_retention_never_passes",
-    "test_update_is_checked_on_effective_state",
+    "test_update_is_checked_on_the_properties_it_sets",
+    "test_update_of_another_property_raises_no_retention_finding",
     "test_created_topic_over_partition_limit_at_plan_stage",
     "test_role_not_allowed",
     "test_role_restricted_in_environment",

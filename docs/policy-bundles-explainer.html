@@ -471,7 +471,7 @@ part(x) := x if x != null</code></pre>
   </div>
 
   <p>The centre of <code>lib.rego</code> is <code>finding(s)</code>: it takes a small object describing a problem and returns the standard finding, with its <code>findingKey</code>, its enforcement mode and null for absent fields. <code>declared(rtype, name)</code> builds the subject for a resource in the manifest; <code>acted(a)</code> builds it for an action of the plan.</p>
-  <p class="note"><code>not</code> means "false or undefined". If a parameter were missing, <code>not regex.match(...)</code> would succeed and flag every topic. This is why each bundle declares <code>missing_context := h.missing_parameters([...])</code>: a missing parameter is reported as an incomplete evaluation.</p>
+  <p class="note">A rule that meets an undefined value produces nothing. If a parameter such as <code>naming.topicPattern</code> were missing, the rule above would raise no finding, which would look like "no restriction". This is why each bundle declares <code>missing_context := h.missing_parameters([...])</code>: a missing parameter makes the evaluation incomplete, and the outcome is DENY.</p>
 </section>
 
 <section id="grants">
@@ -517,7 +517,7 @@ scripts/opa.sh eval $B --format pretty \
   <p>Run all of them against their expected decisions with <code>scripts/eval-fixtures.sh</code>, and the unit tests with <code>./test.sh</code>.</p>
 </section>
 
-<footer>Sources: <code>policies/bundles/</code>, <code>policies/docs/contract.md</code>, <code>policies/tests/fixtures/</code>. Line numbers refer to <code>bundles/core/evaluation.rego</code> at contract 4.0.</footer>
+<footer>Going further: <code>policies/docs/rules-reference.md</code> explains every policy and the decision logic in words, with examples; <code>policies/docs/lib-reference.md</code> explains every helper of <code>lib.rego</code>. Sources: <code>policies/bundles/</code>, <code>policies/docs/contract.md</code>, <code>policies/tests/fixtures/</code>. Line numbers refer to <code>bundles/core/evaluation.rego</code> at contract 4.0.</footer>
 
 </main>
 </div>

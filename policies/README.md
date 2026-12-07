@@ -19,7 +19,8 @@ scripts/               opa.sh install-opa.sh build.sh validate.sh changed-bundle
                        build-release.sh release-manifest.sh assemble-release.sh publish.sh
                        verify-artifacts.sh promote.sh app-repo-pr.sh verify-active.sh mark-verified.sh
 .github/workflows/     validate.yml (A)  publish.yml (B)  promote.yml (C)  verify.yml (D)  rollback.yml (E);  .github/CODEOWNERS per bundle
-docs/                  bundle-authoring.md  contract.md  operations.md (Workflows A to E)  extraction-checklist.md
+docs/                  rules-reference.md  lib-reference.md  bundle-authoring.md  contract.md  operations.md (Workflows A to E)
+                       extraction-checklist.md
 OPA_VERSION opa.sha256 REGAL_VERSION .regal/config.yaml .gitleaks.toml
 build.sh test.sh       root wrappers kept for policy_kafka (PlatformContainers, upload-release.sh)
 ```
@@ -115,6 +116,8 @@ Governance's `PolicyRelease.of`, so a set of revisions has one id wherever it is
 
 ## Documentation
 
+`docs/rules-reference.md` (every policy and the decision logic in plain language, with examples),
+`docs/lib-reference.md` (every helper of `lib.rego`, with a one-page Rego primer),
 `docs/bundle-authoring.md` (where a rule lives, roots, the bundle contract, catalogue entries, tests and fixtures,
 rollout with shadow mode), `docs/contract.md` (schemas, versions, change checklist), `docs/operations.md` (Workflows A
 to E: state model, inputs, failure modes, common tasks), `docs/extraction-checklist.md` (subtree split, branch
