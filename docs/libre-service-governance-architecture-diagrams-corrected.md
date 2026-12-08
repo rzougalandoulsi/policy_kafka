@@ -253,7 +253,7 @@ sequenceDiagram
     Note over G: Store immutable plan evidence, not a live inventory
 ```
 
-The four store lookups are conceptual and can run in parallel if consistent. Actual Kafka Streams store routing, key/partition alignment and snapshot completeness must be validated. `PLAN_PROPOSED` includes `requestId`, `planId`, manifest/plan digests, `stateToken`, ownership and principal facts, the executable `actions[]` (action ID, operation, resource, exact payload naming the resource type, and dependencies), usage before/after and safe execution peak, and completeness indicators. Missing facts are errors, not empty state. No policy configuration is sent to Orchestrator. Where facts are needed outside manifest processing, use `GET_CONTEXT`/`CONTEXT_RESULT` on the same two topics.
+The four store lookups are conceptual and can run in parallel if consistent. Actual Kafka Streams store routing, key/partition alignment and snapshot completeness must be validated. `PLAN_PROPOSED` includes `requestId`, `planId`, manifest/plan digests, `stateToken`, ownership and principal facts, the executable `actions[]` (action ID, operation, resource, exact payload and dependencies), separate `facts.actionFacts` keyed by action ID with confirmed before and effective after values, usage before/after and safe execution peak, and completeness indicators. Missing facts are errors, not empty state. No policy configuration is sent to Orchestrator. Where facts are needed outside manifest processing, use `GET_CONTEXT`/`CONTEXT_RESULT` on the same two topics.
 
 ### Execution plan versus factual context
 
@@ -327,8 +327,8 @@ sequenceDiagram
     A-->>G: Retention finding for exact existing resource
     G->>D: Find active exemption for incarnation and policy/property
     D-->>G: Matching exemption and permitted boundary
-    G->>A: Evaluate action payload plus exemption
-    A-->>G: ALLOW - proposed value within the tolerated bound, subject to all other policies
+    G->>A: Evaluate before/after plus exemption
+    A-->>G: ALLOW - violation decreases, subject to all other policies
     G->>D: Commit execution authorization and outbox after freshness checks
     G->>O: Execute exact plan
     O-->>G: Confirmed action outcome, retention now 20 days
