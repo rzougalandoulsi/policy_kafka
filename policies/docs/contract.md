@@ -37,6 +37,9 @@ every rule. The contract is written down as JSON Schemas in `contracts/` and car
 
 ## Input (4.0) in one screen
 
+Where Governance takes each of these fields from (which table and column), and where it stores the output, is in
+policy_kafka's `docs/opa-payloads-and-tables.md`.
+
 ```
 contractVersion: 4
 evaluation    {id, stage (MANIFEST | ACTION_PLAN), phase (DETECT | FINAL), time (RFC 3339, set by Governance), expectedPolicyRelease}

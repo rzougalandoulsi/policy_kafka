@@ -121,5 +121,6 @@ Governance's `PolicyRelease.of`, so a set of revisions has one id wherever it is
 `docs/bundle-authoring.md` (where a rule lives, roots, the bundle contract, catalogue entries, tests and fixtures,
 rollout with shadow mode), `docs/contract.md` (schemas, versions, change checklist), `docs/operations.md` (Workflows A
 to E: state model, inputs, failure modes, common tasks), `docs/extraction-checklist.md` (subtree split, branch
-protection, environments, Artifactory onboarding, first publish). Incident procedures live in policy_kafka's
+protection, environments, Artifactory onboarding, first publish). Which Governance table each input field comes from
+and where each output field is stored: policy_kafka's `docs/opa-payloads-and-tables.md`. Incident procedures live in policy_kafka's
 `docs/runbook.md`.

@@ -46,7 +46,7 @@ import java.util.UUID;
 
 /**
  * One evaluation attempt = one {@link GovernanceDecision}, obtained in two OPA passes over the same base context
- * (input contract 3.0). The detection pass returns the raw findings; Governance then selects the grants those findings
+ * (input contract 4.0). The detection pass returns the raw findings; Governance then selects the grants those findings
  * could accept ({@link ExemptionResolver}) and adds the approval evidence it holds for the exact content being evaluated;
  * the final pass re-evaluates every rule with both and returns the outcome. Both passes must run on the active release,
  * on the same bundle revisions, and report a complete evaluation.

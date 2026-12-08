@@ -159,7 +159,9 @@ Every policy id a bundle can emit has exactly one entry in its `catalog`:
 ## 7. Rolling a new rule out
 
 0. Update `docs/rules-reference.md` (the entry of the policy: what it checks, when, what it reads, an example) and, when
-   a helper changes, `docs/lib-reference.md`. They are written by hand and nothing checks them against the code.
+   a helper changes, `docs/lib-reference.md`. They are written by hand and nothing checks them against the code. When
+   the rule reads a new input field or returns a new output field, also update policy_kafka's
+   `docs/opa-payloads-and-tables.md` (which table feeds or stores each field).
 1. Regenerate the rules and bundle inventory page (`scripts/inventory.sh`, output `docs/policy-inventory.html` in
    policy_kafka) and commit it with the change; Workflow A fails when the page is stale.
 2. Open the pull request; Workflow A runs `scripts/validate.sh` (fmt, strict check, tests, coverage, roots, lib copies,
