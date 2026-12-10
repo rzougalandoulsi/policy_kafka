@@ -150,7 +150,10 @@ sequenceDiagram
     G->>D: TX - request, manifest artifact, audit, durable work
     D-->>G: Commit
     G-->>C: 202 Accepted + requestId
-    G->>A: Stage 1 - admission evaluation
+    G->>A: Stage 1 - detect violations on the manifest
+    A-->>G: Findings and provenance
+    G->>D: Bulk-select matching exceptions and approval evidence
+    G->>A: Stage 1 - final evaluation with selected grants
     A-->>G: ALLOW planning - record any deferred checks
     G->>D: TX - acquire team slot, planning outbox
     G->>K: requests.manifest - SUBMIT_MANIFEST
@@ -164,7 +167,7 @@ sequenceDiagram
     G->>A: Stage 2 - detect violations
     A-->>G: Findings and provenance
     G->>D: Bulk-select matching exceptions and exemptions
-    G->>A: Final evaluation with selected grants
+    G->>A: Stage 2 - final evaluation with selected grants
     A-->>G: ALLOW + findings and provenance
     G->>D: TX - verify revisions, store decision, authorization and outbox
     G->>K: requests.manifest - AUTHORIZE_PLAN
@@ -186,7 +189,7 @@ sequenceDiagram
     G-->>C: COMPLETED + results and findings
 ```
 
-All Kafka publishes from Governance are from committed outbox records. The inbox handoff is durable before committing consumer offsets. A `202` means receipt, not approval. Ownership verification must complete before execution or disclosure of sensitive plan data.
+Each stage is one evaluation made of two OPA calls: a detection pass (`/violations`), then a final pass (`/decision`) with the grants and approval evidence selected for the detected findings. The happy path therefore makes four OPA calls. All Kafka publishes from Governance are from committed outbox records. The inbox handoff is durable before committing consumer offsets. A `202` means receipt, not approval. Ownership verification must complete before execution or disclosure of sensitive plan data.
 
 ## 6. Stage 1 — admission and deferred context
 
@@ -210,7 +213,10 @@ sequenceDiagram
             O-->>G: response.manifest - CONTEXT_RESULT
             G->>D: Persist factual context and correlation
         end
-        G->>A: Evaluate admission with trusted available facts
+        G->>A: Detect violations with trusted available facts
+        A-->>G: Findings and provenance
+        G->>D: Bulk-select matching exceptions and approval evidence
+        G->>A: Final evaluation with selected grants
         A-->>G: ALLOW, DENY, REQUIRE_APPROVAL or error
         alt ALLOW admission
             G->>D: Schedule planning - preserve deferred checks
@@ -382,15 +388,18 @@ sequenceDiagram
     C->>G: POST manifest (DRY_RUN)
     G->>D: Persist request and artifact
     G-->>C: 202 + requestId
-    G->>A: Admission evaluation
+    G->>A: Stage 1 - detect violations on the manifest
+    A-->>G: Findings
+    G->>D: Select relevant grants
+    G->>A: Stage 1 - final evaluation
     A-->>G: Admission outcome
     alt Admitted for read-only planning
         G->>O: requests.manifest - SUBMIT_MANIFEST
         O-->>G: response.manifest - PLAN_PROPOSED and facts
-        G->>A: Detect violations
+        G->>A: Stage 2 - detect violations
         A-->>G: Findings
         G->>D: Select relevant grants
-        G->>A: Final evaluation
+        G->>A: Stage 2 - final evaluation
         A-->>G: ALLOW, DENY or REQUIRE_APPROVAL
         G->>D: Persist plan and report - no execution authorization
         G->>O: Discard plan if needed, otherwise let it expire
