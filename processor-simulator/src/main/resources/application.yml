@@ -1,0 +1,14 @@
+spring:
+  application:
+    name: processor-simulator
+  main:
+    web-application-type: none
+simulator:
+  bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+  schema-registry-url: ${SCHEMA_REGISTRY_URL:http://localhost:8081}
+  changes-topic: teams.changes
+  status-topic: request.status
+  fail-topic-prefix: ${SIMULATOR_FAIL_TOPIC_PREFIX:team-a.fail}
+  security-protocol: ${KAFKA_SECURITY_PROTOCOL:}
+  sasl-mechanism: ${KAFKA_SASL_MECHANISM:PLAIN}
+  sasl-jaas-config: ${KAFKA_SASL_JAAS_CONFIG:}
